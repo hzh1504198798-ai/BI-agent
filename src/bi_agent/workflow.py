@@ -77,7 +77,7 @@ def should_retry_sql(plan: QueryPlan, error: QueryFailure) -> bool:
 
 def _run_query(plan: QueryPlan, db_path: Path, trace_path: Path | None, trace_id: str):
     for attempt in (1, 2):
-        evidence = generate_sql(plan, use_item_view=attempt == 2)
+        evidence = generate_sql(plan, use_order_view=attempt == 2)
         start = time.monotonic()
         try:
             result = execute_readonly_sql(db_path, evidence.sql, evidence.params)

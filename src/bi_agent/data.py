@@ -9,6 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+OLIST_FIRST_ANALYSIS_MONTH = "2017-01"
+OLIST_LAST_ANALYSIS_MONTH = "2018-08"
+
+
 def money_cents(value: str) -> int:
     amount = Decimal(value) * 100
     if not amount.is_finite() or amount != amount.to_integral_value() or amount < 0:
@@ -136,11 +140,10 @@ def profile_dataset(db: sqlite3.Connection, hashes: dict[str, str]) -> dict:
     start, end = db.execute(
         "SELECT MIN(order_purchase_timestamp), MAX(order_purchase_timestamp) FROM orders"
     ).fetchone()
-    months = [
-        row[0] for row in db.execute(
-            "SELECT DISTINCT substr(order_purchase_timestamp, 1, 7) FROM orders ORDER BY 1"
-        )
-    ]
+    month_counts = dict(db.execute("""
+        SELECT substr(order_purchase_timestamp, 1, 7), COUNT(*)
+        FROM orders GROUP BY 1 ORDER BY 1
+    """))
     items = db.execute("SELECT COUNT(DISTINCT order_id), SUM(sales_cents) FROM bi_items").fetchone()
     orders = db.execute("SELECT COUNT(*), SUM(sales_cents) FROM bi_orders").fetchone()
     if items != orders or not orders[0]:
@@ -149,7 +152,11 @@ def profile_dataset(db: sqlite3.Connection, hashes: dict[str, str]) -> dict:
         "row_counts": row_counts,
         "source_start": start,
         "source_end": end,
-        "complete_months": [month for month in months if start[:7] < month < end[:7]],
+        "month_counts": month_counts,
+        "complete_months": [
+            month for month in month_counts if start[:7] < month < end[:7]
+            and OLIST_FIRST_ANALYSIS_MONTH <= month <= OLIST_LAST_ANALYSIS_MONTH
+        ],
         "statuses": dict(db.execute("SELECT order_status, COUNT(*) FROM orders GROUP BY order_status")),
         "orders_without_items": db.execute("""
             SELECT COUNT(*) FROM orders o
