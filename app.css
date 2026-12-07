@@ -118,20 +118,20 @@
     border-bottom-color: #4b64e4;
 }
 
-.st-key-run_demo button {
+.st-key-run_demo button, .st-key-run_question button:not(:disabled) {
     background: #3456d4;
     border-color: #3456d4;
     min-height: 2.65rem;
     color: white;
 }
 
-.st-key-run_demo button:hover {
+.st-key-run_demo button:hover, .st-key-run_question button:not(:disabled):hover {
     background: #2746b7;
     border-color: #2746b7;
     color: white;
 }
 
-.st-key-run_demo button:focus-visible {
+.st-key-run_demo button:focus-visible, .st-key-run_question button:focus-visible {
     outline: 2px solid #3456d4;
     outline-offset: 2px;
 }

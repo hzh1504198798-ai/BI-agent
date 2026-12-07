@@ -3,6 +3,8 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 from bi_agent.data import load_olist_to_sqlite
+from bi_agent.models import ModelError, ModelResponse
+from bi_agent.workflow import run_agent
 
 
 def test_replay_app_shows_conclusion_and_evidence(csv_dir, tmp_path, monkeypatch):
@@ -15,20 +17,28 @@ def test_replay_app_shows_conclusion_and_evidence(csv_dir, tmp_path, monkeypatch
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
     assert not app.exception
     assert any(heading.value == "分析对话" for heading in app.subheader)
-    assert [tab.label for tab in app.tabs] == ["归因图表", "明细数据", "口径与 SQL"]
+    assert [tab.label for tab in app.tabs] == ["结果与图表", "明细数据", "口径与 SQL"]
     app.button(key="run_demo").click().run()
     assert not app.exception
     assert any("200.00" in item.value for item in app.markdown)
+    assert any(item.value == "200.00 BRL" for item in app.tabs[0].metric)
     assert any("SELECT" in item.value for item in app.code)
     events = trace.read_text(encoding="utf-8").splitlines()
     app.run()
     assert trace.read_text(encoding="utf-8").splitlines() == events
 
-    app.selectbox(key="demo_example").set_value("只读请求验证").run()
+    app.radio(key="demo_example").set_value("只读请求验证").run()
     app.button(key="run_demo").click().run()
     assert not app.exception
     assert any("仅支持查询" in item.value for item in app.info)
     assert not app.code
+    assert any(heading.value == "只读保护" for heading in app.subheader)
+
+    app.radio(key="demo_example").set_value("月度订单趋势").run()
+    app.button(key="run_demo").click().run()
+    assert not app.exception
+    assert any(heading.value == "有效订单量趋势" for heading in app.tabs[0].subheader)
+    assert any(item.value.startswith("结果来源：功能演示") for item in app.caption)
 
 
 def test_replay_app_comparison(csv_dir, tmp_path, monkeypatch):
@@ -38,13 +48,61 @@ def test_replay_app_comparison(csv_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("BI_DB_PATH", str(db))
     monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
-    app.selectbox(key="demo_example").set_value("销售额环比与归因").run()
+    app.radio(key="demo_example").set_value("销售额环比与归因").run()
     app.button(key="run_demo").click().run()
     assert not app.exception
     assert any(item.value == "-45.00%" for item in app.metric)
     assert any(heading.value == "量价拆解" for heading in app.tabs[0].subheader)
     assert any("客单价贡献" in item.value for item in app.tabs[0].markdown)
     assert any(heading.value == "州贡献明细" for heading in app.tabs[1].subheader)
+
+
+def test_configured_workspace_shows_live_input_and_waits_for_submission(csv_dir, tmp_path, monkeypatch):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "local-test-placeholder")
+    monkeypatch.setenv("BI_DB_PATH", str(db))
+    monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
+    prompts = []
+
+    class StubDeepSeek:
+        def __init__(self, config):
+            pass
+
+        def complete(self, prompt):
+            prompts.append(prompt)
+            return ModelResponse({"intent": "query", "metric": "sales", "start_month": "2017-02"})
+
+    monkeypatch.setattr("bi_agent.models.DeepSeekModel", StubDeepSeek)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    assert not app.exception
+    assert app.radio(key="bi_test_mode").value == "自由提问"
+    app.button(key="fill_example").click().run()
+    assert app.text_area(key="bi_question").value
+    assert not prompts
+
+    app.text_area(key="bi_question").set_value("2017 年 2 月实际卖了多少商品金额？").run()
+    app.button(key="run_question").click().run()
+    assert not app.exception
+    assert len(prompts) == 1
+    assert "实际卖了多少商品金额" in prompts[0]
+    assert any(item.value == "110.00 BRL" for item in app.metric)
+    assert any(item.value.startswith("结果来源：DeepSeek 真实问答") for item in app.caption)
+
+
+def test_provider_failure_explains_what_to_check(csv_dir, tmp_path):
+    db = tmp_path / "fixture.db"
+    trace = tmp_path / "trace.jsonl"
+    load_olist_to_sqlite(csv_dir, db)
+
+    class UnavailableModel:
+        def complete(self, prompt):
+            raise ModelError("DeepSeek 连接失败，请检查网络后重试。", code="model_connection")
+
+    result = run_agent("2017 年 1 月的销售额", model=UnavailableModel(), db_path=db, trace_path=trace)
+    assert result.status == "error"
+    assert "检查网络" in result.message
+    assert "model_connection" in trace.read_text(encoding="utf-8")
 
 
 def test_waterfall_links_prior_sales_to_current_sales(csv_dir, tmp_path):

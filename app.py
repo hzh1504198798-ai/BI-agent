@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from bi_agent.dashboard_charts import comparison_chart, contribution_chart
+from bi_agent.dashboard_charts import comparison_chart, contribution_chart, query_results_chart
 from bi_agent.db import QueryFailure, read_profile
 from bi_agent.metrics import format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
@@ -15,6 +15,10 @@ from bi_agent.workflow import run_agent
 EXAMPLES = {
     "单月商品销售额": ("2017 年 1 月的商品销售额是多少？", {
         "intent": "query", "metric": "sales", "start_month": "2017-01",
+    }),
+    "月度订单趋势": ("2017 年 1 月和 2 月各有多少有效订单？", {
+        "intent": "query", "metric": "orders", "start_month": "2017-01", "end_month": "2017-02",
+        "dimension": "month",
     }),
     "销售额环比与归因": ("2017 年 2 月销售额较上月变化多少？按州和品类拆解。", {
         "intent": "compare", "metric": "sales", "start_month": "2017-02",
@@ -27,6 +31,10 @@ EXAMPLES = {
 }
 DEFAULT_EXAMPLE = "2017 年 12 月销售变化"
 DIMENSION_LABELS = {"state": "州", "category": "品类"}
+LIVE_MODE = "自由提问"
+DEMO_MODE = "功能演示"
+DEMO_SOURCE = "功能演示（预设流程）"
+LIVE_SOURCE = "DeepSeek 真实问答"
 
 
 def _comparison_label(details: dict) -> str:
@@ -54,7 +62,9 @@ def _conclusion(response: AgentResponse) -> str:
     return sentence + "。"
 
 
-def _render_dialog(question: str, response: AgentResponse) -> None:
+def _render_dialog(question: str, response: AgentResponse, source: str | None) -> None:
+    if source:
+        st.caption(f"结果来源：{source}")
     with st.chat_message("user"):
         st.text(question)
     if response.status == "ok":
@@ -69,10 +79,13 @@ def _render_dialog(question: str, response: AgentResponse) -> None:
             f'<span aria-label="已完成：{step}">{step}</span></li>'
             for step in steps
         ) + "</ol>")
-    elif response.status == "error":
-        st.error(response.message)
     else:
-        st.info(response.message)
+        labels = {"clarify": "请补充信息", "rejected": "只读保护", "no_data": "没有匹配数据", "error": "分析未完成"}
+        st.subheader(labels[response.status])
+        if response.status == "error":
+            st.error(response.message)
+        else:
+            st.info(response.message)
 
 
 def _render_details(response: AgentResponse) -> None:
@@ -101,6 +114,8 @@ def render_query_evidence(response: AgentResponse) -> None:
         st.caption(f"口径版本 {metric_catalog()['version']}")
     if response.evidence:
         st.subheader("只读 SQL")
+    else:
+        st.info("本次没有可展示的 SQL 依据。")
     for number, query in enumerate(response.evidence, start=1):
         with st.expander(f"查询 {number}", expanded=number == 1):
             st.code(query.sql, language="sql")
@@ -110,13 +125,31 @@ def render_query_evidence(response: AgentResponse) -> None:
 
 def _render_charts(response: AgentResponse) -> None:
     details = response.analysis
-    if not details:
-        if response.rows:
-            st.info("查询已完成，可在「明细数据」查看结果。")
-        else:
-            st.info("本次没有可展示的归因图表。")
-        return
     unit = "单" if response.metric == "orders" else "BRL"
+    if not details:
+        if not response.rows:
+            st.info("本次没有可展示的结果，请查看左侧的分析状态。")
+            return
+        label = resolve_metric(response.metric)["label"]
+        if response.period:
+            st.caption(" · ".join(response.period))
+        if len(response.rows) == 1:
+            row = response.rows[0]
+            heading = label if row.label == "全部" else f"{label} · {row.label}"
+            value = row.value if row.value == "不可计算" else f"{Decimal(row.value):,} {unit}"
+            with st.container(key="bi_summary"):
+                st.metric(heading, value)
+            return
+        chart_result = query_results_chart(response.rows, unit)
+        if chart_result:
+            chart, calendar_axis = chart_result
+            st.subheader(f"{label}趋势" if calendar_axis else f"{label}分组结果")
+            st.altair_chart(chart, width="stretch", theme=None)
+            if not calendar_axis and len(response.rows) > 10:
+                st.caption("图表显示前 10 个可计算分组，完整结果见「明细数据」。")
+        else:
+            st.info("本次查询的数值不可计算，口径和分组可在其他标签查看。")
+        return
     st.caption(f"{details['previous_month']} → {details['current_month']} · {unit}")
     with st.container(key="bi_summary"):
         previous, current, change = st.columns(3)
@@ -148,9 +181,11 @@ def _render_charts(response: AgentResponse) -> None:
 
 
 def _render_results(response: AgentResponse | None) -> None:
-    charts, details, evidence = st.tabs(["归因图表", "明细数据", "口径与 SQL"])
+    charts, details, evidence = st.tabs(["结果与图表", "明细数据", "口径与 SQL"])
     if response is None:
-        charts.info("运行一个示例或输入业务问题，查看分析结果。")
+        charts.info("提交问题或运行一个功能示例后，这里会显示指标和图表。")
+        details.info("分析完成后，按月份、州或品类查看实际查到的数据。")
+        evidence.info("执行查询后，在这里查看指标定义、SQL 和查询参数。")
         return
     with charts:
         _render_charts(response)
@@ -163,13 +198,64 @@ def _render_results(response: AgentResponse | None) -> None:
         render_query_evidence(response)
 
 
-def _record(history, config, question, model, planned_question=None):
+def _record(history, config, question, model, *, source, planned_question=None):
     with st.spinner("正在分析数据"):
         response = run_agent(
             planned_question or question, model=model, db_path=config.db_path, trace_path=config.trace_path,
         )
-    history.append((question, response))
+    history.append((question, response, source))
     del history[:-10]
+
+
+def _fill_question(question: str) -> None:
+    st.session_state.bi_question = question
+
+
+def _render_test_controls(config, history, default_example: str) -> None:
+    mode = DEMO_MODE
+    if config.api_key:
+        mode = st.radio("测试方式", [LIVE_MODE, DEMO_MODE], key="bi_test_mode", horizontal=True)
+    else:
+        st.caption("当前可运行功能演示。配置 DeepSeek 密钥后可自由提问。")
+    if mode == DEMO_MODE:
+        example = st.radio(
+            "选择要测试的功能", list(EXAMPLES), index=list(EXAMPLES).index(default_example),
+            key="demo_example", horizontal=True,
+        )
+        question, plan = EXAMPLES[example]
+        st.caption(question)
+        if st.button("运行功能示例", type="primary", key="run_demo"):
+            _record(history, config, question, FakeModel([plan]), source=DEMO_SOURCE)
+            st.rerun()
+        return
+
+    st.caption("可查商品销售额、有效订单量、客单价和支付金额。提问时可指定月份、州或品类。")
+    question = st.text_area(
+        "输入业务问题", key="bi_question", max_chars=2000,
+        placeholder="例如：2017 年 12 月商品销售额为什么下降？", height=85,
+    )
+    last = history[-1] if history else None
+    is_followup = last and len(last) == 3 and last[1].status == "clarify" and last[2] == LIVE_SOURCE
+    include_previous = is_followup and st.checkbox(
+        "作为上一题的补充", value=True, key=f"followup_{last[1].trace_id}",
+    )
+    submit, sample = st.columns(2, gap="small")
+    sample.button(
+        "填入示例", key="fill_example", on_click=_fill_question,
+        args=(EXAMPLES[default_example][0],),
+    )
+    if not submit.button("提交分析", type="primary", key="run_question", disabled=not question.strip()):
+        return
+    try:
+        model = DeepSeekModel(config)
+    except ModelError as error:
+        st.error(str(error))
+        return
+    planned_question = question
+    if include_previous:
+        planned_question = f"原问题：{last[0]}\n补充信息：{question}"
+    _record(history, config, question, model, source=LIVE_SOURCE, planned_question=planned_question)
+    st.rerun()
 
 
 def render_chat_interface() -> None:
@@ -195,14 +281,15 @@ def render_chat_interface() -> None:
     default_example = "单月商品销售额"
     if {"2017-11", "2017-12"}.issubset(months):
         default_example = DEFAULT_EXAMPLE
-        if not history:
+        if not history and not config.api_key:
             question, plan = EXAMPLES[DEFAULT_EXAMPLE]
-            _record(history, config, question, FakeModel([plan]))
+            _record(history, config, question, FakeModel([plan]), source=DEMO_SOURCE)
 
     with st.container(key="bi_workspace"):
         left, right = st.columns([0.9, 1.4], gap="medium")
         with left, st.container(border=True, key="bi_dialog"):
             st.subheader("分析对话")
+            _render_test_controls(config, history, default_example)
             selected = len(history) - 1
             if len(history) > 1:
                 selected = st.selectbox(
@@ -212,34 +299,8 @@ def render_chat_interface() -> None:
                 )
             response = None
             if history:
-                question, response = history[selected]
-                _render_dialog(question, response)
-
-            mode = "预设演示"
-            if config.api_key:
-                mode = st.radio("运行模式", ["预设演示", "DeepSeek 自然语言"], horizontal=True)
-            else:
-                st.caption("预设演示 · 配置 DeepSeek 后可自由提问")
-            if mode == "预设演示":
-                picker, action = st.columns([3, 1], gap="small", vertical_alignment="bottom")
-                example = picker.selectbox(
-                    "示例问题", list(EXAMPLES), index=list(EXAMPLES).index(default_example), key="demo_example",
-                )
-                if action.button("分析", type="primary", key="run_demo"):
-                    question, plan = EXAMPLES[example]
-                    _record(history, config, question, FakeModel([plan]))
-                    st.rerun()
-            elif question := st.chat_input("输入业务问题", max_chars=2000, key="bi_question"):
-                try:
-                    model = DeepSeekModel(config)
-                except ModelError as error:
-                    st.error(str(error))
-                else:
-                    planned_question = question
-                    if history and history[-1][1].status == "clarify":
-                        planned_question = f"原问题：{history[-1][0]}\n补充信息：{question}"
-                    _record(history, config, question, model, planned_question)
-                    st.rerun()
+                question, response, *sources = history[selected]
+                _render_dialog(question, response, sources[0] if sources else None)
 
         with right, st.container(border=True, key="bi_results"):
             _render_results(response)

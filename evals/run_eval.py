@@ -156,7 +156,9 @@ def evaluate(cases, db_path, backend, *, model=None, trace_path=None):
     times = sorted(run["latency_ms"] for run in runs)
     return {
         "backend": backend, "model": getattr(model, "model", None),
-        "model_settings": {"thinking": "disabled", "max_output_tokens": 900} if model else None,
+        "model_settings": {
+            "thinking": "disabled", "max_output_tokens": model.max_output_tokens,
+        } if isinstance(model, DeepSeekModel) else None,
         "snapshot_hashes": profile["sha256"], "total": len(runs),
         "passed": sum(run["passed"] for run in runs),
         "p50_ms": median(times) if times else None,

@@ -1,6 +1,9 @@
+import re
 from decimal import Decimal
 
 import altair as alt
+
+from bi_agent.state import ReportRow
 
 
 TOTAL = "#5279ec"
@@ -104,3 +107,32 @@ def contribution_chart(rows: list[dict]):
         align="left", dx=5, font=FONT, fontSize=11, color="#263451",
     ).encode(text="display:N")
     return _style(alt.layer(bars, left, right).properties(height=200))
+
+
+def query_results_chart(rows: list[ReportRow], unit: str):
+    values = [
+        {"label": row.label, "amount": float(Decimal(row.value))}
+        for row in rows if row.value != "不可计算"
+    ]
+    if not values:
+        return None
+    calendar_axis = all(re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", row["label"]) for row in values)
+    values = values if calendar_axis else values[:10]
+    labels = [row["label"] for row in values]
+    source = alt.Chart(alt.Data(values=values)).encode(
+        tooltip=[
+            alt.Tooltip("label:N", title="分组"),
+            alt.Tooltip("amount:Q", title=unit, format=",.0f" if unit == "单" else ",.2f"),
+        ]
+    )
+    if calendar_axis:
+        chart = source.mark_line(color=TOTAL, point=True).encode(
+            x=alt.X("label:O", title=None, sort=labels, axis=alt.Axis(labelAngle=0)),
+            y=alt.Y("amount:Q", title=unit, axis=alt.Axis(format="~s")),
+        )
+    else:
+        chart = source.mark_bar(color=TOTAL, size=17, cornerRadius=3).encode(
+            y=alt.Y("label:N", title=None, sort=labels, axis=alt.Axis(labelLimit=170)),
+            x=alt.X("amount:Q", title=unit, axis=alt.Axis(format="~s")),
+        )
+    return _style(chart.properties(height=200 if calendar_axis else max(150, len(values) * 26))), calendar_axis
