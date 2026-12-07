@@ -1,0 +1,78 @@
+# Olist BI 智能体
+
+通过自然语言分析 Olist 电商历史订单。系统把问题解析成指标、期间和维度，生成受限的参数化 SQL。分析节点用 Python 计算同环比、量价贡献与州或品类贡献，再输出图表、口径、SQL 和执行参数。
+
+## 运行
+
+在 Windows PowerShell 和 Python 3.12 环境下运行以下命令。已有项目虚拟环境时，使用其 Python 即可。
+
+```powershell
+python -m venv .venv
+$biPython = ".\.venv\Scripts\python.exe"
+& $biPython -m pip install -r requirements.lock
+& $biPython -m pip install --no-deps -e .
+```
+
+从 [Olist 原始发布页](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) 下载并解压数据。把 `olist_orders_dataset.csv`、`olist_order_items_dataset.csv`、`olist_order_payments_dataset.csv`、`olist_products_dataset.csv`、`olist_customers_dataset.csv` 放到 `data/raw/`。
+
+```powershell
+& $biPython scripts/init_db.py --csv-dir data/raw --db data/olist.db
+& $biPython -m streamlit run app.py --server.address 127.0.0.1
+```
+
+打开 [本地页面](http://127.0.0.1:8501)。选择「预设演示」，可以用固定查询计划在真实 Olist 数据上运行查数、环比、澄清和只读拒绝。浏览器里的 SQL 展示来自实际执行的参数化查询，参数单独显示。
+
+### 使用真实模型
+
+把 `.env.example` 复制成项目根目录下的 `.env`，在本机填入新的 `DEEPSEEK_API_KEY`，或通过 PowerShell 进程环境提供密钥。默认直连模型是 `deepseek-flash`。页面选择「DeepSeek 自然语言」，或通过命令行执行：
+
+```powershell
+& $biPython -m bi_agent.cli "2017 年 12 月商品销售额为什么比上月低？按州和品类说明。"
+```
+
+数据、SQLite 文件、密钥、追踪文件以及本地评测产物使用 Git 忽略规则。在线模型接收用户提问和指标上下文，SQL 执行与原始交易数据保留在本地。
+
+## 验收
+
+```powershell
+& $biPython -m pytest -q
+& $biPython -m evals.run_eval --variant v1 --split dev --backend replay --output artifacts/dev-replay.json
+& $biPython -m evals.run_eval --variant v1 --split acceptance --backend replay --output artifacts/v1-olist-replay.json
+```
+
+预设评测把固定查询计划送入应用，仍使用真实 SQL、Python 报告与独立原始表查询进行对账。真实模型评测覆盖将自然语言转换为正确计划的能力，并另外计分。
+
+```powershell
+& $biPython -m evals.run_eval --variant v1 --split smoke --backend deepseek --max-calls 3 --output artifacts/deepseek-smoke.json
+& $biPython -m evals.run_eval --variant v1 --split acceptance --backend deepseek --max-calls 30 --output artifacts/deepseek-v1.json
+```
+
+批量调用前核对预算。报告记录题数、按题结果、时延、模型用量与原始快照哈希。不同候选版本的评测文件可用 `python -m evals.compare_runs <baseline.json> <candidate.json>` 比较。目前先以单 Agent 交付，获取真实模型错题后再判断是否需要架构拆分。
+
+### 阶段验证结果
+
+| 阶段 | 已验证结果 |
+| --- | --- |
+| S0 数据底座 | 从 Kaggle 获取五张核心表，导入 99,441 笔订单。96,478 笔有效订单的订单级金额与明细金额对账一致 |
+| S1 单 Agent 查数 | 固定计划覆盖 10 个对账案例。验证只允许访问批准的分析视图，查询结果达到上限时会标记或要求缩小范围 |
+| S2 归因与评测 | 独立参考 SQL 核对真实 Olist 数据，预设计划通过 30/30。真实 DeepSeek 准确率待测 |
+| S3 性能复盘 | 同批题均为 30/30。一次本地对照中 P95 从 5,390 ms 降至 2,625 ms。采用明细视图过滤并保留单 Agent |
+| S4 页面交付 | 在浏览器复核 2017 年 12 月销售额环比 −26.50%、图表和 SQL 依据，并确认修改请求返回只读提示 |
+
+## 数据与工程说明
+
+- `load_olist_to_sqlite()` 检查主外键、记录样本覆盖和文件哈希。金额以整数分入库。先分别聚合明细和支付，再构建一单一行的订单视图。
+- Olist 演示区间为 2017 年 1 月至 2018 年 8 月。首尾零散月份不参与比较。2017 年 1 月的首笔记录为 1 月 5 日，涉及当月的结论按快照已记录交易解释。
+- `build_query_plan()` 解析指标和期间，`generate_sql()` 按指标和维度编译参数化查询。模型账号不能直接连接数据库，应用运行时只读。
+- `execute_readonly_sql()` 同时限制语句、视图、执行时间和返回行数。明细查询发生可修复的结构错误时，支持的指标和维度可按同一口径从订单视图重试一次。
+- `decompose_order_value()` 按先变订单量、后变客单价拆解。地区与品类贡献分开对账。数据可用于定位波动集中在哪些分组。
+- `record_event()` 保存最小追踪信息到 `artifacts/traces.jsonl`。查看页面中对应的追踪编号，即可定位模型计划、查询尝试次数与耗时。
+
+## 两分钟业务演示
+
+1. 选「单月商品销售额」，打开查询依据，说明已送达、按购买时间、排除运费的口径。
+2. 选「2017 年 12 月销售变化」，查看两期销售额、订单量与客单价贡献，再展开州或品类明细核对排序。
+3. 选「只读请求验证」，展示业务用户在同一界面看到的拒绝结果。
+4. 向运营试用者确认口径和图表能否支持其复盘，并记录一个具体追问。用同一条参考 SQL 复测改动。
+
+阶段和验收规则见 [开发规划](BI智能体分阶段开发规划.md)。
