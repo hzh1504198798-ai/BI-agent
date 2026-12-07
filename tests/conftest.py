@@ -1,0 +1,49 @@
+import csv
+
+import pytest
+
+
+@pytest.fixture
+def csv_dir(tmp_path):
+    tables = {
+        "orders": (
+            ["order_id", "customer_id", "order_status", "order_purchase_timestamp"],
+            [
+                ("dec", "a", "delivered", "2016-12-31 12:00:00"),
+                ("jan1", "a", "delivered", "2017-01-01 12:00:00"),
+                ("jan2", "b", "delivered", "2017-01-31 23:59:59"),
+                ("feb", "a", "delivered", "2017-02-01 00:00:00"),
+                ("cancel", "b", "canceled", "2017-02-01 12:00:00"),
+                ("mar", "a", "delivered", "2017-03-01 12:00:00"),
+            ],
+        ),
+        "order_items": (
+            ["order_id", "order_item_id", "product_id", "price", "freight_value"],
+            [
+                ("dec", 1, "p1", "50.00", "2.00"),
+                ("jan1", 1, "p1", "70.00", "4.00"),
+                ("jan1", 2, "p2", "30.00", "6.00"),
+                ("jan2", 1, "p2", "100.00", "1.00"),
+                ("feb", 1, "p1", "110.00", "3.00"),
+                ("cancel", 1, "p1", "900.00", "1.00"),
+                ("mar", 1, "p1", "120.00", "3.00"),
+            ],
+        ),
+        "order_payments": (
+            ["order_id", "payment_sequential", "payment_value"],
+            [("jan1", 1, "55.00"), ("jan1", 2, "55.00"), ("jan2", 1, "101.00")],
+        ),
+        "products": (["product_id", "product_category_name"], [("p1", "tech"), ("p2", "")]),
+        "customers": (
+            ["customer_id", "customer_unique_id", "customer_state"],
+            [("a", "person-a", "SP"), ("b", "person-b", "RJ")],
+        ),
+    }
+    directory = tmp_path / "raw"
+    directory.mkdir()
+    for name, (columns, rows) in tables.items():
+        with (directory / f"olist_{name}_dataset.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(columns)
+            writer.writerows(rows)
+    return directory

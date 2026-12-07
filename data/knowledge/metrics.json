@@ -1,0 +1,30 @@
+{
+  "version": "olist-v1",
+  "currency": "BRL",
+  "metrics": {
+    "sales": {
+      "label": "商品销售额",
+      "aliases": ["商品销售额", "销售额", "商品金额", "revenue"],
+      "definition": "按购买时间统计已送达且有明细的订单商品金额，排除运费，单位为 BRL。",
+      "dimensions": ["state", "category", "month"]
+    },
+    "orders": {
+      "label": "有效订单量",
+      "aliases": ["有效订单量", "订单量", "订单数", "order count"],
+      "definition": "按购买时间统计已送达且有明细的去重订单。跨品类订单归入各有关品类，品类订单数不能直接相加。",
+      "dimensions": ["state", "category", "month"]
+    },
+    "aov": {
+      "label": "客单价",
+      "aliases": ["客单价", "平均订单金额", "aov"],
+      "definition": "商品销售额除以有效订单量。订单量为零时不可计算。",
+      "dimensions": ["state", "category", "month"]
+    },
+    "payments": {
+      "label": "支付金额",
+      "aliases": ["支付金额", "实付金额", "实付", "payment"],
+      "definition": "按有效订单汇总可用支付记录。支付记录缺失不推断为零。",
+      "dimensions": ["state", "month"]
+    }
+  }
+}

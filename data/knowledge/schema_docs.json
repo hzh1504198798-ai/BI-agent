@@ -1,0 +1,23 @@
+{
+  "bi_orders": {
+    "grain": "一单一行，已送达且有商品明细",
+    "columns": {
+      "order_id": "订单编号",
+      "purchased_at": "购买时间，SQL 日期范围使用左闭右开区间",
+      "state": "客户州",
+      "sales_cents": "商品金额整数分，排除运费",
+      "payment_cents": "按订单合计支付金额整数分，可为空"
+    }
+  },
+  "bi_items": {
+    "grain": "一条商品明细一行，已送达订单",
+    "columns": {
+      "order_id": "订单编号",
+      "order_item_id": "订单内明细编号",
+      "purchased_at": "购买时间",
+      "state": "客户州",
+      "category": "商品品类，未知品类归入未知",
+      "sales_cents": "明细商品金额整数分"
+    }
+  }
+}
