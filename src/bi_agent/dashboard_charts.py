@@ -116,7 +116,7 @@ def query_results_chart(rows: list[ReportRow], unit: str):
     )
     if calendar_axis:
         chart = source.mark_line(color=TOTAL, point=True).encode(
-            x=alt.X("label:O", title=None, sort=labels, axis=alt.Axis(labelAngle=0)),
+            x=alt.X("label:O", title=None, sort=labels, axis=alt.Axis(labelAngle=0, labelOverlap="greedy")),
             y=alt.Y("amount:Q", title=unit, axis=alt.Axis(format="~s")),
         )
     else:

@@ -215,6 +215,8 @@ def _render_results(response: AgentResponse | None) -> None:
     with charts:
         if response.status == "clarify":
             st.info(response.message)
+        elif response.status == "error":
+            st.error(response.message)
         else:
             _render_charts(response)
         if response.scope_note:

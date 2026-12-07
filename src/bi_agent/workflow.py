@@ -2,6 +2,7 @@ import json
 import re
 import sqlite3
 import time
+from os.path import samestat
 from pathlib import Path
 from typing import Protocol, TypedDict
 from uuid import uuid4
@@ -32,10 +33,11 @@ class AgentState(TypedDict, total=False):
 
 
 MONTH_RANGE = re.compile(
-    r"(?<![0-9])(?P<year>\d{4})\s*(?:年\s*|[-/])(?P<month>1[0-2]|0?[1-9])(?:\s*月)?"
+    r"(?<![0-9])(?P<year>\d{4})\s*(?:年\s*|[-/])(?P<month>1[0-2]|0?[1-9])(?:\s*月(?:\s*年)?)?"
     r"\s*(?:至|到|—|–|~|～)\s*(?:(?P<last_year>\d{4})\s*(?:年\s*|[-/]))?"
     r"(?P<last_month>1[0-2]|0?[1-9])(?:\s*月)?(?![0-9])"
 )
+MONTHS_PER_ITEMS_QUERY = 3
 DATED_MONTH = re.compile(r"(?<!\d)(\d{4})\s*(?:年\s*|[-/])(1[0-2]|0?[1-9])(?:\s*月)?(?!\d)")
 REVIEW_TERMS = re.compile(r"点评(?:原因|数据|内容)|评价(?:原因|数据|内容)|评分|好评|差评|评星|评论(?:原因|数据|内容)")
 YEAR_REFERENCE = re.compile(r"(?<!\d)\d{4}\s*(?:年|(?=[-/]\d)|$)")
@@ -153,14 +155,27 @@ def _compare_month_range(state: AgentState, db_path: Path, trace_path: Path | No
     plan = state["plan"]
     if plan.comparison == "previous_year" or plan.dimension in {"state", "category"}:
         return _new_response(state, "clarify", "多月对比支持逐月环比。同比或按州、品类归因请指定一个月份。")
-    scoped = plan.model_copy(update={"dimension": "month"})
-    records, query = _run_query(scoped, db_path, trace_path, state["trace_id"])
-    if not records:
-        return _new_response(state, "no_data", "指定月份没有符合筛选条件的记录。", evidence=[query])
     months = [month for month in state["covered_months"] if plan.start_month <= month <= plan.end_month]
+    # Each item-level query has its own execution deadline. Payment queries already use the orders view.
+    window = len(months) if plan.metric == "payments" else MONTHS_PER_ITEMS_QUERY
+    records, queries = [], []
+    try:
+        original_snapshot = db_path.stat()
+        for offset in range(0, len(months), window):
+            chunk = months[offset:offset + window]
+            scoped = plan.model_copy(update={"dimension": "month", "start_month": chunk[0], "end_month": chunk[-1]})
+            rows, query = _run_query(scoped, db_path, trace_path, state["trace_id"])
+            records.extend(rows)
+            queries.append(query)
+        if len(queries) > 1 and not samestat(original_snapshot, db_path.stat()):
+            raise QueryFailure("snapshot_changed")
+    except OSError as exc:
+        raise QueryFailure("database_unavailable") from exc
+    if not records:
+        return _new_response(state, "no_data", "指定月份没有符合筛选条件的记录。", evidence=queries)
     message, changes = render_monthly_report(plan.metric, months, records)
     return _new_response(
-        state, "ok", message, evidence=[query], metric=plan.metric,
+        state, "ok", message, evidence=queries, metric=plan.metric,
         period=(plan.start_month, plan.end_month), monthly_changes=changes,
         rows=[ReportRow(row.month, row.value) for row in changes],
     )
@@ -180,7 +195,8 @@ def _run_query(plan: QueryPlan, db_path: Path, trace_path: Path | None, trace_id
             record_event(trace_path, trace_id, "query", status="rejected", attempt=attempt)
             raise
         except QueryFailure as exc:
-            record_event(trace_path, trace_id, "query", status=exc.category, attempt=attempt)
+            record_event(trace_path, trace_id, "query", status=exc.category, attempt=attempt,
+                         elapsed_ms=round((time.monotonic() - start) * 1000))
             if attempt == 1 and should_retry_sql(plan, exc):
                 continue
             raise
@@ -321,6 +337,10 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
         except QueryFailure as exc:
             if exc.category == "result_limit":
                 return {"response": _new_response(state, "clarify", "结果超过行数上限，请缩小查询范围。")}
+            if exc.category == "query_timeout":
+                return {"response": _new_response(state, "error", "数据库查询超时，请缩小时间范围后重试。")}
+            if exc.category == "snapshot_changed":
+                return {"response": _new_response(state, "error", "查询期间数据快照已更新，请重新提交分析。")}
             return {"response": _new_response(state, "error", "查询暂未完成，请缩小范围或稍后重试。")}
         rows = [(row["label"], result_value(plan.metric, row)) for row in records if row["order_count"]]
         if not rows:

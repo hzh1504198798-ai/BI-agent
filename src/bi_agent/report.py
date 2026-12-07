@@ -35,6 +35,22 @@ def render_monthly_report(metric: str, months: list[str], records: list[dict]) -
         rows.append(MonthlyChange(month, shown, delta, percent))
         lines.append(line)
         previous = value
+    if metric == "sales" and len(rows) > 6:
+        amounts = {row.month: Decimal(row.value) for row in rows}
+        highest = max(amounts, key=amounts.__getitem__)
+        lowest = min(amounts, key=amounts.__getitem__)
+        first, last = rows[0].month, rows[-1].month
+        change = _format_percent(compare_periods(amounts[first], amounts[last])["percent"])
+        ends = f"首月 {amounts[first]:,.2f} BRL，末月 {amounts[last]:,.2f} BRL"
+        if change is not None:
+            ends += f"，末月较首月 {Decimal(change):+.2f}%"
+        summary = (
+            f"**{first} 至 {last}**共 {len(rows)} 个月，累计销售额 {sum(amounts.values()):,.2f} BRL。\n\n"
+            f"{ends}。\n\n"
+            f"{highest} 为最高月（{amounts[highest]:,.2f} BRL），"
+            f"{lowest} 为最低月（{amounts[lowest]:,.2f} BRL）。逐月金额和环比见「明细数据」。"
+        )
+        return summary, rows
     return f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines), rows
 
 
