@@ -10,6 +10,7 @@ TOTAL = "#5279ec"
 NEGATIVE = "#cf5266"
 POSITIVE = "#217d63"
 FONT = "Inter, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+CURRENCY_TICKS = "abs(datum.value) >= 10000 ? format(datum.value / 10000, '~g') + '万' : format(datum.value, ',.0f')"
 
 
 def sales_waterfall_values(analysis: dict) -> list[dict]:
@@ -46,9 +47,9 @@ def _style(chart):
 
 
 def comparison_chart(analysis: dict, unit: str):
-    if analysis["factors"]:
+    is_waterfall = bool(analysis["factors"])
+    if is_waterfall:
         rows = sales_waterfall_values(analysis)
-        tooltip = alt.Tooltip("amount:Q", title=unit, format="+,.2f")
     else:
         rows = [
             {
@@ -57,22 +58,43 @@ def comparison_chart(analysis: dict, unit: str):
             }
             for period in ("previous", "current")
         ]
-        tooltip = alt.Tooltip("amount:Q", title=unit, format=",.0f" if unit == "单" else ",.2f")
-    for row in rows:
-        row["color"] = TOTAL if row["kind"] == "total" else NEGATIVE if row["amount"] < 0 else POSITIVE
-    chart = (
-        alt.Chart(alt.Data(values=rows))
+    total_format = ",.0f" if unit == "单" else ",.2f"
+    for index, row in enumerate(rows):
+        if row["kind"] == "total":
+            row["color"] = TOTAL
+            row["display"] = format(row["amount"], total_format)
+        else:
+            row["color"] = NEGATIVE if row["amount"] < 0 else POSITIVE
+            row["display"] = format(row["amount"], "+,.2f")
+        row["next_label"] = rows[index + 1]["label"] if index + 1 < len(rows) else None
+    x = alt.X("label:N", sort=[row["label"] for row in rows], title=None, axis=alt.Axis(labelAngle=0))
+    scale = alt.Scale(domain=[0, max(1, *(row["high"] for row in rows)) * 1.16], nice=False)
+    ticks = alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4) if unit == "BRL" else alt.Axis(format=",.0f", tickCount=4)
+    source = alt.Chart(alt.Data(values=rows)).encode(x=x)
+    bars = (
+        source
         .mark_bar(size=40, cornerRadius=3)
         .encode(
-            x=alt.X("label:N", sort=[row["label"] for row in rows], title=None, axis=alt.Axis(labelAngle=0)),
-            y=alt.Y("low:Q", title=unit, axis=alt.Axis(format="~s", tickCount=4)),
+            y=alt.Y("low:Q", title=unit, scale=scale, axis=ticks),
             y2="high:Q",
             color=alt.Color("color:N", scale=None, legend=None),
-            tooltip=[alt.Tooltip("label:N", title="项目"), tooltip],
+            tooltip=[alt.Tooltip("label:N", title="项目"), alt.Tooltip("display:N", title=unit)],
         )
-        .properties(height=200)
     )
-    return _style(chart)
+    labels = source.mark_text(
+        dy=-8, font=FONT, fontSize=10, fontWeight=600, color="#263451",
+    ).encode(y=alt.Y("high:Q", title=unit, scale=scale, axis=ticks), text="display:N")
+    if is_waterfall:
+        connections = (
+            source.transform_filter("datum.next_label != null")
+            .mark_rule(color="#75849e", strokeDash=[4, 3], strokeWidth=1)
+            .encode(
+                x2="next_label:N",
+                y=alt.Y("end:Q", title=unit, scale=scale, axis=ticks),
+            )
+        )
+        return _style(alt.layer(connections, bars, labels).properties(height=210))
+    return _style(alt.layer(bars, labels).properties(height=210))
 
 
 def contribution_chart(rows: list[dict]):
@@ -85,20 +107,28 @@ def contribution_chart(rows: list[dict]):
         for row in ranked
     ]
     amounts = [row["amount"] for row in values]
-    padding = max(max(abs(amount) for amount in amounts) * 0.5, 1)
+    minimum, maximum = min(0, *amounts), max(0, *amounts)
+    span = max(maximum - minimum, 1)
+    left_margin = span * (0.48 if minimum < 0 else 0.07)
+    right_margin = span * (0.48 if max(amounts) >= 0 else 0.07)
+    scale = alt.Scale(domain=[minimum - left_margin, maximum + right_margin], nice=False)
+    ticks = alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4)
     chart = (
         alt.Chart(alt.Data(values=values))
         .encode(
             y=alt.Y("label:N", title=None, sort=[row["label"] for row in values], axis=alt.Axis(labelLimit=100)),
             x=alt.X(
-                "amount:Q", title="BRL", scale=alt.Scale(domain=[min(0, *amounts) - padding, max(0, *amounts) + padding]),
-                axis=alt.Axis(format="~s", tickCount=4),
+                "amount:Q", title="变动（BRL）", scale=scale, axis=ticks,
             ),
             tooltip=[alt.Tooltip("label:N", title="分组"), alt.Tooltip("display:N", title="变动（BRL）")],
         )
     )
     bars = chart.mark_bar(size=21, cornerRadius=3).encode(
+        x2=alt.X2Datum(0),
         color=alt.condition("datum.amount < 0", alt.value(NEGATIVE), alt.value(POSITIVE)),
+    )
+    baseline = alt.Chart(alt.Data(values=[{}])).mark_rule(color="#64748b").encode(
+        x=alt.XDatum(0, type="quantitative", title="变动（BRL）", scale=scale, axis=ticks),
     )
     left = chart.transform_filter("datum.amount < 0").mark_text(
         align="right", dx=-5, font=FONT, fontSize=11, color="#263451",
@@ -106,7 +136,7 @@ def contribution_chart(rows: list[dict]):
     right = chart.transform_filter("datum.amount >= 0").mark_text(
         align="left", dx=5, font=FONT, fontSize=11, color="#263451",
     ).encode(text="display:N")
-    return _style(alt.layer(bars, left, right).properties(height=200))
+    return _style(alt.layer(bars, baseline, left, right).properties(height=210))
 
 
 def query_results_chart(rows: list[ReportRow], unit: str):

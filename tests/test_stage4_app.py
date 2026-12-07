@@ -106,7 +106,7 @@ def test_provider_failure_explains_what_to_check(csv_dir, tmp_path):
 
 
 def test_waterfall_links_prior_sales_to_current_sales(csv_dir, tmp_path):
-    from bi_agent.dashboard_charts import sales_waterfall_values
+    from bi_agent.dashboard_charts import comparison_chart, sales_waterfall_values
     from bi_agent.models import FakeModel
     from bi_agent.workflow import run_agent
 
@@ -123,3 +123,20 @@ def test_waterfall_links_prior_sales_to_current_sales(csv_dir, tmp_path):
     ]
     assert rows[1]["amount"] == -100
     assert rows[2]["amount"] == 10
+    spec = comparison_chart(response.analysis, "BRL").to_dict()
+    assert [layer["mark"]["type"] for layer in spec["layer"]] == ["rule", "bar", "text"]
+    assert spec["layer"][0]["encoding"]["y"]["field"] == "end"
+    assert spec["layer"][0]["encoding"]["x2"]["field"] == "next_label"
+    assert spec["layer"][2]["encoding"]["text"]["field"] == "display"
+
+
+def test_contribution_marks_share_explicit_zero_baseline():
+    from bi_agent.dashboard_charts import contribution_chart
+
+    spec = contribution_chart([
+        {"label": "SP", "delta_cents": -100_000},
+        {"label": "RJ", "delta_cents": 50_000},
+    ]).to_dict()
+    bars = next(layer for layer in spec["layer"] if layer["mark"]["type"] == "bar")
+    baseline = next(layer for layer in spec["layer"] if layer["mark"]["type"] == "rule")
+    assert bars["encoding"]["x2"]["datum"] == baseline["encoding"]["x"]["datum"] == 0

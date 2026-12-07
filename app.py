@@ -168,8 +168,9 @@ def _render_charts(response: AgentResponse) -> None:
     if selected:
         chart_panel, ranking = st.columns([1.25, 1])
         with ranking:
-            st.subheader(f"各{DIMENSION_LABELS[selected]}贡献")
+            st.subheader(f"各{DIMENSION_LABELS[selected]}销售额贡献")
             st.altair_chart(contribution_chart(dimensions[selected]), width="stretch", theme=None)
+            st.caption("按变动幅度列前 3 项，负值表示拖累。")
     with chart_panel.container():
         st.subheader("量价拆解" if details["factors"] else "两期对比")
         st.altair_chart(comparison_chart(details, unit), width="stretch", theme=None)
