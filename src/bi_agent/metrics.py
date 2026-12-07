@@ -6,7 +6,7 @@ from pathlib import Path
 from bi_agent.state import Evidence, QueryPlan, shift_month
 
 
-KNOWLEDGE = Path(__file__).resolve().parents[2] / "data" / "knowledge"
+KNOWLEDGE = Path(__file__).with_name("knowledge")
 
 
 @lru_cache
@@ -32,9 +32,9 @@ def supported_dimension(plan: QueryPlan) -> bool:
     return plan.dimension == "total" or plan.dimension in resolve_metric(plan.metric)["dimensions"]
 
 
-def generate_sql(plan: QueryPlan) -> Evidence:
+def generate_sql(plan: QueryPlan, *, use_item_view: bool = False) -> Evidence:
     """Compile a validated business plan into parameterized SQLite SQL."""
-    item_grain = plan.dimension == "category"
+    item_grain = plan.dimension == "category" or use_item_view
     view = "bi_items" if item_grain else "bi_orders"
     label = {
         "total": "'全部'",

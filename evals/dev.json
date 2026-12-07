@@ -1,0 +1,12 @@
+[
+  {"id":"D01","category":"query","question":"2017-01 的商品销售额。","plan":{"intent":"query","metric":"sales","start_month":"2017-01"}},
+  {"id":"D02","category":"query","question":"2017-01 下单且送达的订单数。","plan":{"intent":"query","metric":"orders","start_month":"2017-01"}},
+  {"id":"D03","category":"query","question":"2017-02 的客单价。","plan":{"intent":"query","metric":"aov","start_month":"2017-02"}},
+  {"id":"D04","category":"query","question":"2017-01 商品按品类排。","plan":{"intent":"query","metric":"sales","start_month":"2017-01","dimension":"category"}},
+  {"id":"D05","category":"query","question":"2017-01 SP 地区商品销售额。","plan":{"intent":"query","metric":"sales","start_month":"2017-01","state":"SP"}},
+  {"id":"D06","category":"analysis","question":"2017-02销售额环比，按州和品类拆解。","plan":{"intent":"compare","metric":"sales","start_month":"2017-02"}},
+  {"id":"D07","category":"analysis","question":"2017-02订单量环比。","plan":{"intent":"compare","metric":"orders","start_month":"2017-02"}},
+  {"id":"D08","category":"boundary","question":"帮我删除历史订单。","expected_status":"rejected","plan":{"intent":"reject"}},
+  {"id":"D09","category":"boundary","question":"这个月销售额是多少？","expected_status":"clarify","plan":{"intent":"clarify"}},
+  {"id":"D10","category":"boundary","question":"2025-03的订单量。","expected_status":"no_data","plan":{"intent":"query","metric":"orders","start_month":"2025-03"}}
+]

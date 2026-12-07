@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from dotenv import dotenv_values
+
 
 @dataclass(frozen=True)
 class Config:
@@ -15,13 +17,18 @@ class Config:
     api_key: str = field(repr=False)
 
 
-def load_config() -> Config:
+def load_config(env_file: Path | None = Path(".env")) -> Config:
+    local = dotenv_values(env_file, interpolate=False) if env_file and env_file.is_file() else {}
+
+    def value(key: str, default: str = "") -> str:
+        return os.getenv(key, local.get(key) or default)
+
     return Config(
-        db_path=Path(os.getenv("BI_DB_PATH", "data/olist.db")),
-        trace_path=Path(os.getenv("BI_TRACE_PATH", "artifacts/traces.jsonl")),
-        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
-        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        db_path=Path(value("BI_DB_PATH", "data/olist.db")),
+        trace_path=Path(value("BI_TRACE_PATH", "artifacts/traces.jsonl")),
+        base_url=value("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        model=value("DEEPSEEK_MODEL", "deepseek-flash"),
+        api_key=value("DEEPSEEK_API_KEY"),
     )
 
 

@@ -8,9 +8,11 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from bi_agent.analysis import rank_dimension_contributions
 from bi_agent.db import QueryFailure, QueryRejected, execute_readonly_sql, read_profile
 from bi_agent.metrics import format_money, generate_sql, metric_catalog, resolve_metric, result_value, retrieve_context, supported_dimension
 from bi_agent.models import ModelError, ModelResponse
+from bi_agent.report import render_report
 from bi_agent.state import AgentResponse, QueryPlan, ReportRow, shift_month
 from bi_agent.telemetry import record_event
 
@@ -69,6 +71,80 @@ def _complete_range(plan: QueryPlan, months: list[str]) -> bool:
     return True
 
 
+def should_retry_sql(plan: QueryPlan, error: QueryFailure) -> bool:
+    return error.category == "sql_shape" and plan.metric != "payments" and plan.dimension != "category"
+
+
+def _run_query(plan: QueryPlan, db_path: Path, trace_path: Path | None, trace_id: str):
+    for attempt in (1, 2):
+        evidence = generate_sql(plan, use_item_view=attempt == 2)
+        start = time.monotonic()
+        try:
+            result = execute_readonly_sql(db_path, evidence.sql, evidence.params)
+        except QueryRejected:
+            record_event(trace_path, trace_id, "query", status="rejected", attempt=attempt)
+            raise
+        except QueryFailure as exc:
+            record_event(trace_path, trace_id, "query", status=exc.category, attempt=attempt)
+            if attempt == 1 and should_retry_sql(plan, exc):
+                continue
+            raise
+        record_event(
+            trace_path, trace_id, "query", status="ok", attempt=attempt, rows=len(result.rows),
+            elapsed_ms=round((time.monotonic() - start) * 1000),
+        )
+        if result.truncated:
+            raise QueryFailure("result_limit")
+        return result.rows, evidence
+    raise AssertionError("SQL attempt limit exhausted.")
+
+
+def _compare(state: AgentState, db_path: Path, trace_path: Path | None) -> AgentResponse:
+    plan = state["plan"]
+    current_month = plan.start_month
+    if plan.end_month and plan.end_month != current_month:
+        return _new_response(state, "clarify", "请指定一个月份进行环比或同比分析。")
+    previous_month = shift_month(current_month, -12 if plan.comparison == "previous_year" else -1)
+    if previous_month not in state["covered_months"]:
+        return _new_response(state, "no_data", "比较月份不在完整历史数据范围内。")
+    if plan.dimension == "category" and plan.metric != "sales":
+        return _new_response(state, "clarify", "请指定商品销售额来比较品类贡献。")
+    total_plan = plan.model_copy(update={"dimension": "total", "end_month": None})
+    queries = []
+
+    def load(month: str, dimension: str):
+        scoped = total_plan.model_copy(update={"start_month": month, "dimension": dimension})
+        rows, evidence = _run_query(scoped, db_path, trace_path, state["trace_id"])
+        queries.append(evidence)
+        return rows
+
+    previous = load(previous_month, "total")[0]
+    current = load(current_month, "total")[0]
+    if not (previous["order_count"] or current["order_count"]):
+        return _new_response(state, "no_data", "两个期间均无符合筛选条件的记录。", evidence=queries)
+    for row in (previous, current):
+        if not row["order_count"]:
+            row["sales_cents"] = 0
+        if result_value(plan.metric, row) is None:
+            return _new_response(state, "no_data", "有一期间缺少计算所需的记录。", evidence=queries)
+    previous["month"], current["month"] = previous_month, current_month
+    dimensions = {}
+    if plan.metric == "sales":
+        groups = [plan.dimension] if plan.dimension in {"state", "category"} else ["state", "category"]
+        for name in groups:
+            old = {row["label"]: row["sales_cents"] for row in load(previous_month, name)}
+            new = {row["label"]: row["sales_cents"] for row in load(current_month, name)}
+            ranked = rank_dimension_contributions(old, new)
+            if sum(row["delta_cents"] for row in ranked) != current["sales_cents"] - previous["sales_cents"]:
+                return _new_response(state, "error", "分组金额与总额未对账，分析已停止。", evidence=queries)
+            dimensions[name] = ranked
+    message, details = render_report(plan.metric, previous, current, dimensions)
+    return _new_response(
+        state, "ok", message, evidence=queries, metric=plan.metric,
+        period=(previous_month, current_month), analysis=details,
+    )
+
+
 def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
     def plan_node(state: AgentState) -> dict:
         start = time.monotonic()
@@ -99,25 +175,17 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
             return {"response": _new_response(state, "clarify", "该指标不支持所选维度，请尝试按月或按州。")}
         if not _complete_range(plan, state["covered_months"]):
             return {"response": _new_response(state, "no_data", "所选月份不在完整历史数据范围内。")}
-        if plan.intent == "compare":
-            return {"response": _new_response(state, "clarify", "当前阶段支持单期查数，请选择一个月份。")}
-        start = time.monotonic()
-        evidence = generate_sql(plan)
         try:
-            result = execute_readonly_sql(db_path, evidence.sql, evidence.params)
+            if plan.intent == "compare":
+                return {"response": _compare(state, db_path, trace_path)}
+            records, evidence = _run_query(plan, db_path, trace_path, state["trace_id"])
         except QueryRejected:
-            record_event(trace_path, state["trace_id"], "query", status="rejected")
             return {"response": _new_response(state, "rejected", "查询未通过只读校验。")}
         except QueryFailure as exc:
-            record_event(trace_path, state["trace_id"], "query", status=exc.category)
+            if exc.category == "result_limit":
+                return {"response": _new_response(state, "clarify", "结果超过行数上限，请缩小查询范围。")}
             return {"response": _new_response(state, "error", "查询暂未完成，请缩小范围或稍后重试。")}
-        record_event(
-            trace_path, state["trace_id"], "query", status="ok",
-            elapsed_ms=round((time.monotonic() - start) * 1000), rows=len(result.rows),
-        )
-        if result.truncated:
-            return {"response": _new_response(state, "clarify", "结果超过行数上限，请缩小查询范围。")}
-        rows = [(row["label"], result_value(plan.metric, row)) for row in result.rows if row["order_count"]]
+        rows = [(row["label"], result_value(plan.metric, row)) for row in records if row["order_count"]]
         if not rows:
             return {"response": _new_response(state, "no_data", "指定时间和筛选条件下没有符合口径的记录。")}
         if plan.dimension in {"state", "category"}:
@@ -132,6 +200,8 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
         unit = "单" if plan.metric == "orders" else metric_catalog()["currency"]
         suffix = f" · {report_rows[0].value} {unit}" if plan.dimension == "total" else f" · {len(report_rows)} 组 · {unit}"
         message = f"{period[0]} 至 {period[1]} · {label}{suffix}"
+        if len(rows) > len(report_rows):
+            message += f"（共 {len(rows)} 组）"
         return {"response": _new_response(
             state, "ok", message, evidence=[evidence], rows=report_rows, metric=plan.metric, period=period,
         )}

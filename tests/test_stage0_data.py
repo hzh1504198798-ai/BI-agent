@@ -45,7 +45,7 @@ def test_bad_import_preserves_prior_snapshot(csv_dir, tmp_path):
 def test_models_are_configured_without_network(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
-    assert load_config().model == "deepseek-flash"
-    assert not load_config().api_key
+    assert load_config(env_file=None).model == "deepseek-flash"
+    assert not load_config(env_file=None).api_key
     model = FakeModel([{"sql": "SELECT 1"}])
     assert model.complete("test").payload == {"sql": "SELECT 1"}

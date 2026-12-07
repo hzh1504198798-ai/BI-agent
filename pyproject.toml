@@ -7,16 +7,19 @@ name = "olist-bi-agent"
 version = "0.1.0"
 description = "Read-only BI analyst for the Olist public dataset"
 requires-python = ">=3.12"
-dependencies = ["langgraph>=1,<2", "openai>=1.40,<3", "pydantic>=2.7,<3", "sqlglot>=30,<31"]
+dependencies = ["langgraph>=1,<2", "matplotlib>=3.8,<4", "openai>=1.40,<3", "pydantic>=2.7,<3", "python-dotenv>=0.21,<2", "sqlglot>=30,<31"]
 
 [project.scripts]
 bi-agent = "bi_agent.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10"]
+dev = ["pytest>=7.4,<10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bi_agent = ["knowledge/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
