@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from bi_agent.dashboard_charts import comparison_chart, contribution_chart, query_results_chart
+from bi_agent.dashboard_charts import comparison_chart, contribution_chart, factor_contribution_chart, query_results_chart
 from bi_agent.db import QueryFailure, read_profile
 from bi_agent.metrics import format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
@@ -25,6 +25,9 @@ EXAMPLES = {
     }),
     "2017 年 12 月销售变化": ("2017 年 12 月商品销售额为什么下降？", {
         "intent": "compare", "metric": "sales", "start_month": "2017-12",
+    }),
+    "三个月销售额变化": ("请按月列出 2017 年 11 月至 2018 年 1 月的商品销售额，并分别计算 12 月比 11 月、1 月比 12 月的变化", {
+        "intent": "compare", "metric": "sales", "start_month": "2017-11", "end_month": "2018-01", "dimension": "month",
     }),
     "月份澄清": ("帮我看看销售额。", {"intent": "clarify"}),
     "只读请求验证": ("修改上个月订单的商品金额。", {"intent": "reject"}),
@@ -89,7 +92,18 @@ def _render_dialog(question: str, response: AgentResponse, source: str | None) -
 
 
 def _render_details(response: AgentResponse) -> None:
-    if response.rows:
+    if response.monthly_changes:
+        unit = "单" if response.metric == "orders" else "BRL"
+        st.subheader("逐月金额与环比" if unit == "BRL" else "逐月订单量与环比")
+        st.dataframe([
+            {
+                "月份": row.month, f"结果（{unit}）": row.value,
+                f"较上月变动（{unit}）": row.delta if row.delta is not None else "—",
+                "环比": f"{row.percent}%" if row.percent is not None else "—",
+            }
+            for row in response.monthly_changes
+        ], hide_index=True)
+    elif response.rows:
         st.dataframe([{"分组": row.label, "结果": row.value} for row in response.rows], hide_index=True)
     if response.analysis:
         details = response.analysis
@@ -126,6 +140,16 @@ def render_query_evidence(response: AgentResponse) -> None:
 def _render_charts(response: AgentResponse) -> None:
     details = response.analysis
     unit = "单" if response.metric == "orders" else "BRL"
+    if response.monthly_changes:
+        st.subheader(f"{resolve_metric(response.metric)['label']}逐月趋势")
+        chart_result = query_results_chart(response.rows, unit)
+        if chart_result is not None:
+            chart, _ = chart_result
+            st.altair_chart(chart, width="stretch", theme=None)
+        else:
+            st.info("这段时间没有可绘制的数值，可查看「明细数据」。")
+        st.caption("各月金额和相邻月份的变动见「明细数据」。")
+        return
     if not details:
         if not response.rows:
             st.info("本次没有可展示的结果，请查看左侧的分析状态。")
@@ -172,12 +196,12 @@ def _render_charts(response: AgentResponse) -> None:
             st.altair_chart(contribution_chart(dimensions[selected]), width="stretch", theme=None)
             st.caption("按变动幅度列前 3 项，负值表示拖累。")
     with chart_panel.container():
-        st.subheader("量价拆解" if details["factors"] else "两期对比")
+        st.subheader("商品销售额对比" if response.metric == "sales" else "两期对比")
         st.altair_chart(comparison_chart(details, unit), width="stretch", theme=None)
-        if details["factors"]:
-            volume = Decimal(details["factors"]["order_count"])
-            value = Decimal(details["factors"]["order_value"])
-            st.markdown(f"订单量贡献 **{volume:+,.2f}** · 客单价贡献 **{value:+,.2f}**")
+    if details["factors"]:
+        st.subheader("订单量与客单价贡献")
+        st.altair_chart(factor_contribution_chart(details["factors"]), width="stretch", theme=None)
+        st.caption("以销售额变动金额（BRL）衡量，负值表示拖累，正值表示拉动。")
     st.caption(resolve_metric(response.metric)["definition"])
 
 

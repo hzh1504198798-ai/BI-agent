@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from bi_agent.analysis import rank_dimension_contributions
 from bi_agent.db import QueryFailure, QueryRejected, execute_readonly_sql, read_profile
 from bi_agent.metrics import format_money, generate_sql, metric_catalog, resolve_metric, result_value, retrieve_context, supported_dimension
 from bi_agent.models import ModelError, ModelResponse
-from bi_agent.report import render_report
+from bi_agent.report import render_monthly_report, render_report
 from bi_agent.state import AgentResponse, QueryPlan, ReportRow, shift_month
 from bi_agent.telemetry import record_event
 
@@ -28,6 +29,26 @@ class AgentState(TypedDict, total=False):
     model_response: ModelResponse
     response: AgentResponse
     covered_months: list[str]
+
+
+MONTH_RANGE = re.compile(
+    r"(?<![0-9])(?P<year>\d{4})\s*(?:年\s*|[-/])(?P<month>1[0-2]|0?[1-9])(?:\s*月)?"
+    r"\s*(?:至|到|—|–|~|～)\s*(?:(?P<last_year>\d{4})\s*(?:年\s*|[-/]))?"
+    r"(?P<last_month>1[0-2]|0?[1-9])(?:\s*月)?(?![0-9])"
+)
+DATED_MONTH = re.compile(r"(?<!\d)(\d{4})\s*(?:年\s*|[-/])(1[0-2]|0?[1-9])(?:\s*月)?(?!\d)")
+
+
+def _requested_month_range(question: str) -> tuple[str, str] | None:
+    match = MONTH_RANGE.search(question)
+    if not match:
+        return None
+    year, month = int(match["year"]), int(match["month"])
+    last_month = int(match["last_month"])
+    last_year = int(match["last_year"]) if match["last_year"] else year + (last_month < month)
+    if not (1900 <= year < 9999 and 1900 <= last_year < 9999):
+        return None
+    return f"{year:04}-{month:02}", f"{last_year:04}-{last_month:02}"
 
 
 def build_query_plan(model: Model, question: str, covered_months: list[str]) -> tuple[QueryPlan, ModelResponse]:
@@ -46,7 +67,9 @@ def build_query_plan(model: Model, question: str, covered_months: list[str]) -> 
         "Optional fields are end_month (inclusive YYYY-MM), state (two-letter customer state), limit (1-100), "
         "dimension (total/month/state/category), and comparison (previous_month/previous_year). "
         "Omit optional fields unless needed. Do not infer an unspecified date from the dataset. "
-        "For compare, start_month is the requested current period. Use dimension \"total\" for both "
+        "For single-period compare, start_month is the requested current period. For a series of monthly "
+        "changes, use intent compare, dimension month, and both the first and last months in start_month and "
+        "end_month. Preserve all requested months. Use dimension \"total\" for both "
         "state and category or when no particular dimension is requested. "
         "Valid shapes for demonstration: "
         "{\"intent\":\"query\",\"metric\":\"orders\",\"start_month\":\"2017-04\"}; "
@@ -83,6 +106,23 @@ def _complete_range(plan: QueryPlan, months: list[str]) -> bool:
     return True
 
 
+def _compare_month_range(state: AgentState, db_path: Path, trace_path: Path | None) -> AgentResponse:
+    plan = state["plan"]
+    if plan.comparison == "previous_year" or plan.dimension in {"state", "category"}:
+        return _new_response(state, "clarify", "多月对比支持逐月环比。同比或按州、品类归因请指定一个月份。")
+    scoped = plan.model_copy(update={"dimension": "month"})
+    records, query = _run_query(scoped, db_path, trace_path, state["trace_id"])
+    if not records:
+        return _new_response(state, "no_data", "指定月份没有符合筛选条件的记录。", evidence=[query])
+    months = [month for month in state["covered_months"] if plan.start_month <= month <= plan.end_month]
+    message, changes = render_monthly_report(plan.metric, months, records)
+    return _new_response(
+        state, "ok", message, evidence=[query], metric=plan.metric,
+        period=(plan.start_month, plan.end_month), monthly_changes=changes,
+        rows=[ReportRow(row.month, row.value) for row in changes],
+    )
+
+
 def should_retry_sql(plan: QueryPlan, error: QueryFailure) -> bool:
     return error.category == "sql_shape" and plan.metric != "payments" and plan.dimension != "category"
 
@@ -114,8 +154,6 @@ def _run_query(plan: QueryPlan, db_path: Path, trace_path: Path | None, trace_id
 def _compare(state: AgentState, db_path: Path, trace_path: Path | None) -> AgentResponse:
     plan = state["plan"]
     current_month = plan.start_month
-    if plan.end_month and plan.end_month != current_month:
-        return _new_response(state, "clarify", "请指定一个月份进行环比或同比分析。")
     previous_month = shift_month(current_month, -12 if plan.comparison == "previous_year" else -1)
     if previous_month not in state["covered_months"]:
         return _new_response(state, "no_data", "比较月份不在完整历史数据范围内。")
@@ -186,6 +224,34 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
         plan = state["plan"]
         if plan.intent == "reject":
             return {"response": _new_response(state, "rejected", "该分析服务仅支持查询。")}
+        question = state["question"]
+        if re.search(r"环比|同比|变化|变动|增减|涨跌|较上月|比上月", question):
+            requested_range = _requested_month_range(question)
+            explicit_months = sorted({
+                f"{year}-{int(month):02}" for year, month in DATED_MONTH.findall(question)
+                if 1900 <= int(year) < 9999
+            })
+            if not requested_range and len(explicit_months) >= 3:
+                if not all(shift_month(left, 1) == right for left, right in zip(explicit_months, explicit_months[1:])):
+                    return {"response": _new_response(state, "clarify", "请指定一段连续月份进行逐月对比。")}
+                requested_range = explicit_months[0], explicit_months[-1]
+            if requested_range and requested_range[0] != requested_range[1]:
+                if re.search(r"按\s*(州|地区|品类)|各州|各品类|分州|分品类", question):
+                    return {"response": _new_response(state, "clarify", "可先查看逐月总量，再指定一个月份按州或品类归因。")}
+                metric = plan.metric
+                if metric is None:
+                    matches = retrieve_context(question)
+                    if len(matches) == 1:
+                        metric = next(iter(matches))
+                if metric:
+                    comparison = "previous_year" if "同比" in question else "previous_month"
+                    plan = plan.model_copy(update={
+                        "intent": "compare", "metric": metric, "start_month": requested_range[0],
+                        "end_month": requested_range[1], "dimension": "month", "comparison": comparison,
+                    })
+                    state = {**state, "plan": plan}
+            elif len(re.findall(r"(?<!\d)(?:1[0-2]|0?[1-9])\s*月", question)) >= 3 and len(explicit_months) < 3:
+                return {"response": _new_response(state, "clarify", "请补上起止月份的年份，例如 2017 年 11 月至 2018 年 1 月。")}
         if plan.intent == "clarify" or not (plan.metric and plan.start_month):
             return {"response": _new_response(state, "clarify", "请说明要查询的指标和具体月份。")}
         if plan.end_month and plan.end_month < plan.start_month:
@@ -196,6 +262,8 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
             return {"response": _new_response(state, "no_data", "所选月份不在完整历史数据范围内。")}
         try:
             if plan.intent == "compare":
+                if plan.end_month and plan.end_month != plan.start_month:
+                    return {"response": _compare_month_range(state, db_path, trace_path)}
                 return {"response": _compare(state, db_path, trace_path)}
             records, evidence = _run_query(plan, db_path, trace_path, state["trace_id"])
         except QueryRejected:

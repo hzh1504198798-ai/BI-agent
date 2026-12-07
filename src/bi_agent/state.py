@@ -43,6 +43,14 @@ class ReportRow:
     value: str
 
 
+@dataclass(frozen=True)
+class MonthlyChange:
+    month: str
+    value: str
+    delta: str | None = None
+    percent: str | None = None
+
+
 @dataclass
 class AgentResponse:
     status: Literal["ok", "clarify", "no_data", "rejected", "error"]
@@ -55,3 +63,4 @@ class AgentResponse:
     analysis: dict | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    monthly_changes: list[MonthlyChange] = field(default_factory=list)

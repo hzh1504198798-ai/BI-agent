@@ -2,7 +2,40 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from bi_agent.analysis import compare_periods, decompose_order_value
 from bi_agent.metrics import format_money, resolve_metric, result_value
-from bi_agent.state import AgentResponse
+from bi_agent.state import AgentResponse, MonthlyChange
+
+
+def _format_percent(percent: Decimal | None) -> str | None:
+    return f"{percent.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}" if percent is not None else None
+
+
+def render_monthly_report(metric: str, months: list[str], records: list[dict]) -> tuple[str, list[MonthlyChange]]:
+    values = {record["label"]: result_value(metric, record) for record in records}
+    no_orders = 0 if metric in {"sales", "orders"} else None
+    render = str if metric == "orders" else format_money
+    unit = "单" if metric == "orders" else "BRL"
+    rows = []
+    lines = []
+    previous = None
+    for month in months:
+        value = values.get(month, no_orders)
+        shown = render(value) if value is not None else "不可计算"
+        delta = percent = None
+        line = f"- **{month}**　{shown}"
+        if value is not None:
+            line = f"- **{month}**　{Decimal(shown):,} {unit}"
+        if previous is not None and value is not None:
+            change = compare_periods(previous, value)
+            delta = render(change["delta"])
+            percent = _format_percent(change["percent"])
+            ratio = f"{Decimal(percent):+.2f}%" if percent is not None else "上月为零，比例不可计算"
+            line += f"，较上月 {Decimal(delta):+,} {unit}（{ratio}）"
+        elif rows:
+            line += "，缺少可比数值"
+        rows.append(MonthlyChange(month, shown, delta, percent))
+        lines.append(line)
+        previous = value
+    return f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines), rows
 
 
 def render_report(metric: str, previous: dict, current: dict, dimensions: dict[str, list[dict]]) -> tuple[str, dict]:
@@ -10,8 +43,7 @@ def render_report(metric: str, previous: dict, current: dict, dimensions: dict[s
     new = result_value(metric, current)
     render = str if metric == "orders" else format_money
     change = compare_periods(old, new)
-    percent = change["percent"]
-    percentage = f"{percent.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}" if percent is not None else None
+    percentage = _format_percent(change["percent"])
     factors = None
     if metric == "sales":
         factors = decompose_order_value(

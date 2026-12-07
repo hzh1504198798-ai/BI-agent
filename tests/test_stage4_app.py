@@ -52,8 +52,8 @@ def test_replay_app_comparison(csv_dir, tmp_path, monkeypatch):
     app.button(key="run_demo").click().run()
     assert not app.exception
     assert any(item.value == "-45.00%" for item in app.metric)
-    assert any(heading.value == "量价拆解" for heading in app.tabs[0].subheader)
-    assert any("客单价贡献" in item.value for item in app.tabs[0].markdown)
+    assert any(heading.value == "商品销售额对比" for heading in app.tabs[0].subheader)
+    assert any(heading.value == "订单量与客单价贡献" for heading in app.tabs[0].subheader)
     assert any(heading.value == "州贡献明细" for heading in app.tabs[1].subheader)
 
 
@@ -105,8 +105,8 @@ def test_provider_failure_explains_what_to_check(csv_dir, tmp_path):
     assert "model_connection" in trace.read_text(encoding="utf-8")
 
 
-def test_waterfall_links_prior_sales_to_current_sales(csv_dir, tmp_path):
-    from bi_agent.dashboard_charts import comparison_chart, sales_waterfall_values
+def test_period_totals_and_factors_use_separate_charts(csv_dir, tmp_path):
+    from bi_agent.dashboard_charts import comparison_chart, factor_contribution_chart
     from bi_agent.models import FakeModel
     from bi_agent.workflow import run_agent
 
@@ -117,17 +117,17 @@ def test_waterfall_links_prior_sales_to_current_sales(csv_dir, tmp_path):
         model=FakeModel([{"intent": "compare", "metric": "sales", "start_month": "2017-02"}]),
         db_path=db,
     )
-    rows = sales_waterfall_values(response.analysis)
-    assert [(row["start"], row["end"]) for row in rows] == [
-        (0, 200), (200, 100), (100, 110), (0, 110),
-    ]
-    assert rows[1]["amount"] == -100
-    assert rows[2]["amount"] == 10
     spec = comparison_chart(response.analysis, "BRL").to_dict()
-    assert [layer["mark"]["type"] for layer in spec["layer"]] == ["rule", "bar", "text"]
-    assert spec["layer"][0]["encoding"]["y"]["field"] == "end"
-    assert spec["layer"][0]["encoding"]["x2"]["field"] == "next_label"
-    assert spec["layer"][2]["encoding"]["text"]["field"] == "display"
+    assert [(row["label"], row["amount"]) for row in spec["data"]["values"]] == [
+        ("2017-01", 200), ("2017-02", 110),
+    ]
+    factors = factor_contribution_chart(response.analysis["factors"]).to_dict()
+    encoded = [row for dataset in factors.get("datasets", {}).values() for row in dataset]
+    for layer in factors["layer"]:
+        encoded.extend(layer.get("data", {}).get("values", []))
+    assert {(row["label"], row["amount"]) for row in encoded if "amount" in row} == {
+        ("订单量贡献", -100), ("客单价贡献", 10),
+    }
 
 
 def test_contribution_marks_share_explicit_zero_baseline():

@@ -13,28 +13,6 @@ FONT = "Inter, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
 CURRENCY_TICKS = "abs(datum.value) >= 10000 ? format(datum.value / 10000, '~g') + '万' : format(datum.value, ',.0f')"
 
 
-def sales_waterfall_values(analysis: dict) -> list[dict]:
-    previous = Decimal(analysis["previous"])
-    current = Decimal(analysis["current"])
-    volume = Decimal(analysis["factors"]["order_count"])
-    value = Decimal(analysis["factors"]["order_value"])
-    intermediate = previous + volume
-    bars = [
-        (analysis["previous_month"], Decimal(0), previous, previous, "total"),
-        ("订单量", previous, intermediate, volume, "change"),
-        ("客单价", intermediate, current, value, "change"),
-        (analysis["current_month"], Decimal(0), current, current, "total"),
-    ]
-    return [
-        {
-            "label": label, "start": float(start), "end": float(end),
-            "low": float(min(start, end)), "high": float(max(start, end)),
-            "amount": float(amount), "kind": kind,
-        }
-        for label, start, end, amount, kind in bars
-    ]
-
-
 def _style(chart):
     return (
         chart.configure_view(stroke=None)
@@ -47,57 +25,38 @@ def _style(chart):
 
 
 def comparison_chart(analysis: dict, unit: str):
-    is_waterfall = bool(analysis["factors"])
-    if is_waterfall:
-        rows = sales_waterfall_values(analysis)
-    else:
-        rows = [
-            {
-                "label": analysis[f"{period}_month"], "low": 0,
-                "high": float(analysis[period]), "amount": float(analysis[period]), "kind": "total",
-            }
-            for period in ("previous", "current")
-        ]
     total_format = ",.0f" if unit == "单" else ",.2f"
-    for index, row in enumerate(rows):
-        if row["kind"] == "total":
-            row["color"] = TOTAL
-            row["display"] = format(row["amount"], total_format)
-        else:
-            row["color"] = NEGATIVE if row["amount"] < 0 else POSITIVE
-            row["display"] = format(row["amount"], "+,.2f")
-        row["next_label"] = rows[index + 1]["label"] if index + 1 < len(rows) else None
+    rows = [
+        {
+            "label": analysis[f"{period}_month"],
+            "amount": float(analysis[period]),
+            "display": format(Decimal(analysis[period]), total_format),
+        }
+        for period in ("previous", "current")
+    ]
     x = alt.X("label:N", sort=[row["label"] for row in rows], title=None, axis=alt.Axis(labelAngle=0))
-    scale = alt.Scale(domain=[0, max(1, *(row["high"] for row in rows)) * 1.16], nice=False)
+    scale = alt.Scale(domain=[0, max(1, *(row["amount"] for row in rows)) * 1.16], nice=False)
     ticks = alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4) if unit == "BRL" else alt.Axis(format=",.0f", tickCount=4)
-    source = alt.Chart(alt.Data(values=rows)).encode(x=x)
-    bars = (
-        source
-        .mark_bar(size=40, cornerRadius=3)
-        .encode(
-            y=alt.Y("low:Q", title=unit, scale=scale, axis=ticks),
-            y2="high:Q",
-            color=alt.Color("color:N", scale=None, legend=None),
-            tooltip=[alt.Tooltip("label:N", title="项目"), alt.Tooltip("display:N", title=unit)],
-        )
+    source = alt.Chart(alt.Data(values=rows)).encode(
+        x=x,
+        y=alt.Y("amount:Q", title=unit, scale=scale, axis=ticks),
+        tooltip=[alt.Tooltip("label:N", title="月份"), alt.Tooltip("display:N", title=unit)],
     )
+    bars = source.mark_bar(color=TOTAL, size=55, cornerRadiusEnd=3)
     labels = source.mark_text(
         dy=-8, font=FONT, fontSize=10, fontWeight=600, color="#263451",
-    ).encode(y=alt.Y("high:Q", title=unit, scale=scale, axis=ticks), text="display:N")
-    if is_waterfall:
-        connections = (
-            source.transform_filter("datum.next_label != null")
-            .mark_rule(color="#75849e", strokeDash=[4, 3], strokeWidth=1)
-            .encode(
-                x2="next_label:N",
-                y=alt.Y("end:Q", title=unit, scale=scale, axis=ticks),
-            )
-        )
-        return _style(alt.layer(connections, bars, labels).properties(height=210))
+    ).encode(text="display:N")
     return _style(alt.layer(bars, labels).properties(height=210))
 
 
-def contribution_chart(rows: list[dict]):
+def factor_contribution_chart(factors: dict):
+    return contribution_chart([
+        {"label": "订单量贡献", "delta_cents": int(Decimal(factors["order_count"]) * 100)},
+        {"label": "客单价贡献", "delta_cents": int(Decimal(factors["order_value"]) * 100)},
+    ], height=105)
+
+
+def contribution_chart(rows: list[dict], *, height: int = 210):
     ranked = sorted(rows, key=lambda row: (-abs(row["delta_cents"]), row["label"]))[:3]
     values = [
         {
@@ -136,7 +95,7 @@ def contribution_chart(rows: list[dict]):
     right = chart.transform_filter("datum.amount >= 0").mark_text(
         align="left", dx=5, font=FONT, fontSize=11, color="#263451",
     ).encode(text="display:N")
-    return _style(alt.layer(bars, baseline, left, right).properties(height=210))
+    return _style(alt.layer(bars, baseline, left, right).properties(height=height))
 
 
 def query_results_chart(rows: list[ReportRow], unit: str):
