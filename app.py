@@ -148,7 +148,7 @@ def _render_charts(response: AgentResponse) -> None:
             st.altair_chart(chart, width="stretch", theme=None)
         else:
             st.info("这段时间没有可绘制的数值，可查看「明细数据」。")
-        st.caption("各月金额和相邻月份的变动见「明细数据」。")
+        st.caption("各月结果和相邻月份的变动见「明细数据」。")
         return
     if not details:
         if not response.rows:
@@ -213,7 +213,12 @@ def _render_results(response: AgentResponse | None) -> None:
         evidence.info("执行查询后，在这里查看指标定义、SQL 和查询参数。")
         return
     with charts:
-        _render_charts(response)
+        if response.status == "clarify":
+            st.info(response.message)
+        else:
+            _render_charts(response)
+        if response.scope_note:
+            st.info(response.scope_note)
     with details:
         if response.rows or response.analysis:
             _render_details(response)
@@ -224,11 +229,12 @@ def _render_results(response: AgentResponse | None) -> None:
 
 
 def _record(history, config, question, model, *, source, planned_question=None):
+    submitted_question = planned_question or question
     with st.spinner("正在分析数据"):
         response = run_agent(
-            planned_question or question, model=model, db_path=config.db_path, trace_path=config.trace_path,
+            submitted_question, model=model, db_path=config.db_path, trace_path=config.trace_path,
         )
-    history.append((question, response, source))
+    history.append((question, response, source, submitted_question))
     del history[:-10]
 
 
@@ -260,7 +266,7 @@ def _render_test_controls(config, history, default_example: str) -> None:
         placeholder="例如：2017 年 12 月商品销售额为什么下降？", height=85,
     )
     last = history[-1] if history else None
-    is_followup = last and len(last) == 3 and last[1].status == "clarify" and last[2] == LIVE_SOURCE
+    is_followup = last and len(last) >= 3 and last[1].status == "clarify" and last[2] == LIVE_SOURCE
     include_previous = is_followup and st.checkbox(
         "作为上一题的补充", value=True, key=f"followup_{last[1].trace_id}",
     )
@@ -278,7 +284,9 @@ def _render_test_controls(config, history, default_example: str) -> None:
         return
     planned_question = question
     if include_previous:
-        planned_question = f"原问题：{last[0]}\n补充信息：{question}"
+        previous_question = last[3] if len(last) > 3 else last[0]
+        prefix = "" if previous_question != last[0] else "原问题："
+        planned_question = f"{prefix}{previous_question}\n补充信息：{question}"
     _record(history, config, question, model, source=LIVE_SOURCE, planned_question=planned_question)
     st.rerun()
 

@@ -64,3 +64,4 @@ class AgentResponse:
     input_tokens: int | None = None
     output_tokens: int | None = None
     monthly_changes: list[MonthlyChange] = field(default_factory=list)
+    scope_note: str | None = None

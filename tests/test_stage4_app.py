@@ -105,6 +105,44 @@ def test_provider_failure_explains_what_to_check(csv_dir, tmp_path):
     assert "model_connection" in trace.read_text(encoding="utf-8")
 
 
+def test_order_comparison_survives_review_question_and_date_followup(csv_dir, tmp_path, monkeypatch):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "local-test-placeholder")
+    monkeypatch.setenv("BI_DB_PATH", str(db))
+    monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
+    question = "从不同角度来评价1月与2月的有效订单量与点评原因"
+    prompts = []
+
+    class StubDeepSeek:
+        def __init__(self, config):
+            pass
+
+        def complete(self, prompt):
+            prompts.append(prompt)
+            return ModelResponse({"intent": "clarify"})
+
+    monkeypatch.setattr("bi_agent.models.DeepSeekModel", StubDeepSeek)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+
+    def submit(text):
+        app.text_area(key="bi_question").set_value(text).run()
+        app.button(key="run_question").click().run()
+        assert not app.exception
+
+    submit(question)
+    assert any("年份" in item.value for item in app.tabs[0].info)
+    assert any("未导入订单评价数据" in item.value for item in app.tabs[0].info)
+    assert app.checkbox[0].value
+
+    submit("就是这两个月")
+    submit("是2017年")
+    assert question in prompts[-1]
+    assert any("-50.00%" in item.value for item in app.markdown)
+    assert any("未导入订单评价数据" in item.value for item in app.tabs[0].info)
+    assert any("SELECT" in item.value for item in app.code)
+
+
 def test_period_totals_and_factors_use_separate_charts(csv_dir, tmp_path):
     from bi_agent.dashboard_charts import comparison_chart, factor_contribution_chart
     from bi_agent.models import FakeModel
