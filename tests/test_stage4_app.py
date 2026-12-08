@@ -105,6 +105,35 @@ def test_provider_failure_explains_what_to_check(csv_dir, tmp_path):
     assert "model_connection" in trace.read_text(encoding="utf-8")
 
 
+def test_mixed_question_displays_both_sql_results_and_playbook_sources(csv_dir, tmp_path, monkeypatch):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "local-test-placeholder")
+    monkeypatch.setenv("BI_DB_PATH", str(db))
+    monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
+
+    class StubDeepSeek:
+        def __init__(self, config):
+            pass
+
+        def complete(self, prompt):
+            if prompt.startswith("Rank the supplied ecommerce"):
+                return ModelResponse({"source_ids": ["stock-recovery"]})
+            return ModelResponse({"intent": "compare", "metric": "sales", "start_month": "2017-02"})
+
+    monkeypatch.setattr("bi_agent.models.DeepSeekModel", StubDeepSeek)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=10).run()
+    app.text_area(key="bi_question").set_value("先看2017年2月销售额比1月跌了多少，再给出改善办法。").run()
+    app.button(key="run_question").click().run()
+
+    assert not app.exception
+    assert [tab.label for tab in app.tabs] == ["结果与图表", "明细数据", "口径与 SQL", "执行建议", "知识依据"]
+    assert any(metric.value == "-45.00%" for metric in app.tabs[0].metric)
+    assert app.tabs[2].code
+    assert any(header.value == "优先补齐畅销商品库存" for header in app.tabs[3].subheader)
+    assert any("电商销售运营手册" in note.value for note in app.tabs[4].caption)
+
+
 def test_order_comparison_survives_review_question_and_date_followup(csv_dir, tmp_path, monkeypatch):
     db = tmp_path / "fixture.db"
     load_olist_to_sqlite(csv_dir, db)

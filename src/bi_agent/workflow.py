@@ -44,6 +44,12 @@ MONTH_RANGE = re.compile(
 MONTHS_PER_ITEMS_QUERY = 3
 ATTRIBUTION_WORDS = re.compile(r"为什么|原因|归因|驱动|拖累|拉动")
 OVERVIEW_WORDS = re.compile(r"整体|总体|概览|概况|全期|全量|全局|所有月份|全部历史")
+EXECUTIVE_SUMMARY = re.compile(r"(?:老板|管理层|负责人).{0,20}(?:先讲|先看|汇报|重点).{0,10}(?:数字|指标|数据|表现)")
+PROMOTION_EFFECT = re.compile(r"(?:哪次|哪场|哪个|哪些).{0,6}(?:促销|营销活动|优惠活动).{0,8}(?:有效|最好|增量)")
+MONTH_FOLLOWUP = re.compile(r"(?:那|那么|再看|换成)\s*(1[0-2]|0?[1-9])\s*月\s*(?:份)?(?:的)?\s*(?:呢|怎么样|如何)?[？?。]?")
+ANALYSIS_THEN_ADVICE = re.compile(
+    r"(?:请\s*)?先\s*(.+?)[，,；;。]\s*(?:然后|再)\s*((?:给|提|说|推荐).{0,28}(?:建议|办法|措施|方案)[。？?]?)$"
+)
 RELATIVE_TIME = re.compile(r"最近|近期|近\s*[0-9一二三四五六七八九十]+\s*(?:个?月|天|周)|本月|上月|上个月|这个月|今年|去年|当前")
 MONTH_MENTION = re.compile(r"(?<!\d)(?:1[0-2]|0?[1-9])\s*月")
 DATED_MONTH = re.compile(r"(?<!\d)(\d{4})\s*(?:年\s*|[-/])(1[0-2]|0?[1-9])(?:\s*月)?(?!\d)")
@@ -120,6 +126,7 @@ def build_query_plan(model: Model, question: str, covered_months: list[str]) -> 
         "If the latest 补充信息 asks about methodology or reliability, classify that question directly. "
         "When asked to calculate a new result for an explicit period and explain it, use query or compare. "
         "Use \"overview\" for an unfiltered general sales or business overview with no explicit or relative date. "
+        "A question about which operating numbers to report to management is a request for an overview. "
         "Use \"clarify\" for ambiguity or unsupported requests. For overview, explain, advise, clarify or reject return only the intent. "
         "Explanations and advice do not require a month. If a query or comparison lacks a resolvable month, return {\"intent\":\"clarify\"}. "
         "For query or compare, include exactly one metric: sales, orders, aov, or payments, and start_month (YYYY-MM). "
@@ -293,6 +300,11 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
             ] if isinstance(exc, ValidationError) else []
             record_event(trace_path, state["trace_id"], "plan", status="invalid_model_plan", fields=fields)
             return {"response": _new_response(state, "error", "模型暂时无法返回有效的查询计划。")}
+        latest = state["question"].rsplit("\n补充信息：", 1)[-1]
+        if plan.intent in {"advise", "clarify"} and EXECUTIVE_SUMMARY.search(latest):
+            plan = QueryPlan(intent="overview")
+        if plan.intent in {"query", "compare", "advise", "clarify"} and PROMOTION_EFFECT.search(latest):
+            plan = QueryPlan(intent="explain")
         record_event(
             trace_path, state["trace_id"], "plan", intent=plan.intent, metric=plan.metric,
             elapsed_ms=round((time.monotonic() - start) * 1000), input_tokens=usage.input_tokens,
@@ -326,11 +338,34 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
         question = state["question"]
         latest = question.rsplit("\n补充信息：", 1)[-1]
         months = state["covered_months"]
+        if plan.intent == "explain" and PROMOTION_EFFECT.search(latest):
+            message = (
+                "当前订单快照可以比较销售额和订单量，但缺少活动编号、活动时间、触达记录和对照组，"
+                "无法判断哪次促销带来的增量最大。\n\n"
+                "要评估促销效果，可按活动时间和参与对象关联订单，并与同期未参与活动的对照组比较，"
+                "衡量增量销售额和扣除优惠后的毛利。"
+            )
+            return {"response": _new_response(state, "ok", message, is_explanation=True)}
         if plan.intent == "explain" or (plan.intent == "clarify" and METHOD_QUESTION.search(latest)):
             message, reference = explain_statistics(latest, state["profile"], state.get("reference"))
             reference_fields = dict(metric=reference.metric, period=reference.period, evidence=reference.evidence,
                                     reference_trace_id=reference.trace_id) if reference else {}
             return {"response": _new_response(state, "ok", message, is_explanation=True, **reference_fields)}
+        followup = MONTH_FOLLOWUP.fullmatch(latest.strip())
+        reference = state.get("reference")
+        followup_note = None
+        if followup:
+            prior = getattr(reference, "query_plan", None)
+            if not (reference and reference.status == "ok" and prior and reference.period and reference.period[0] == reference.period[1]):
+                return {"response": _new_response(state, "clarify", "请确认这个月的年份和指标，或先选中一条单月查询记录。")}
+            year, previous_month = reference.period[0].split("-")
+            month = f"{int(followup[1]):02}"
+            if {previous_month, month} == {"01", "12"}:
+                return {"response": _new_response(state, "clarify", f"请确认要查哪一年的 {int(month)} 月。上一条查询使用 {reference.period[0]}。")}
+            plan = QueryPlan.model_validate({**prior, "start_month": f"{year}-{month}", "end_month": None})
+            state = {**state, "plan": plan}
+            scope = f"，客户州 {plan.state}" if plan.state else ""
+            followup_note = f"沿用上一条查询的指标、年份和筛选，查询 {plan.start_month}{scope}。"
         overview = plan.intent == "overview" or (
             plan.intent == "clarify" and OVERVIEW_WORDS.search(latest) and re.search(r"数据|销售|经营|订单|客单价|快照", latest)
         )
@@ -418,11 +453,13 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
         label = metric["label"]
         unit = "单" if plan.metric == "orders" else metric_catalog()["currency"]
         suffix = f" · {report_rows[0].value} {unit}" if plan.dimension == "total" else f" · {len(report_rows)} 组 · {unit}"
-        message = f"{period[0]} 至 {period[1]} · {label}{suffix}"
+        shown_period = period[0] if period[0] == period[1] else f"{period[0]} 至 {period[1]}"
+        message = f"{shown_period} · {label}{suffix}"
         if len(rows) > len(report_rows):
             message += f"（共 {len(rows)} 组）"
         return {"response": _new_response(
             state, "ok", message, evidence=[evidence], rows=report_rows, metric=plan.metric, period=period,
+            query_plan=plan.model_dump(), scope_note=followup_note,
         )}
 
     graph = StateGraph(AgentState)
@@ -448,11 +485,22 @@ def run_agent(
     if not question.strip() or len(question) > 2000:
         return AgentResponse("clarify", "请输入长度在 1–2000 字符之间的 BI 问题。", trace_id)
     start = time.monotonic()
+    mixed = ANALYSIS_THEN_ADVICE.fullmatch(question.strip())
+    analysis_question = mixed[1] if mixed and re.search(r"多少|查看|看看|对比|比较|环比|同比", mixed[1]) else question
     graph = build_v1_graph(model, db_path, trace_path)
-    initial: AgentState = {"question": question, "trace_id": trace_id}
+    initial: AgentState = {"question": analysis_question, "trace_id": trace_id}
     if reference is not None:
         initial["reference"] = reference
     result = graph.invoke(initial)["response"]
+    if analysis_question != question and result.status == "ok" and result.metric and result.evidence:
+        cards = retrieve_sales_advice(question)
+        if cards:
+            result.advice, ranking = order_advice(question, cards, model.complete)
+            record_event(trace_path, trace_id, "advice_retrieval", sources=[card.id for card in result.advice],
+                         input_tokens=ranking.input_tokens if ranking else None, output_tokens=ranking.output_tokens if ranking else None)
+            if ranking:
+                result.input_tokens = (result.input_tokens or 0) + (ranking.input_tokens or 0)
+                result.output_tokens = (result.output_tokens or 0) + (ranking.output_tokens or 0)
     if result.status in {"ok", "clarify"} and REVIEW_TERMS.search(question):
         result.scope_note = REVIEW_SCOPE_NOTE
     record_event(

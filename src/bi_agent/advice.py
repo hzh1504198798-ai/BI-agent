@@ -19,7 +19,8 @@ def retrieve_sales_advice(question: str) -> list[AdviceCard]:
     entries = playbook["entries"]
     scores = [sum(len(word) for word in entry["keywords"] if word in question) for entry in entries]
     matched = [entry for score, entry in sorted(zip(scores, entries), key=lambda pair: -pair[0]) if score > 0]
-    if not matched and any(topic in question for topic in ("销售额", "提高销量", "提升销量", "销售增长", "提升销售", "提高销售")):
+    sales_topics = ("销售额", "销量", "销售增长", "提升销售", "提高销售", "营收", "营业额", "成交额")
+    if not matched and any(topic in question for topic in sales_topics):
         matched = entries[:3]
     source = f"{playbook['title']} {playbook['version']}"
     return [

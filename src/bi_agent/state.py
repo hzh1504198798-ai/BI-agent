@@ -82,3 +82,4 @@ class AgentResponse:
     sales_period_factors: dict[str, str] | None = None
     is_explanation: bool = False
     reference_trace_id: str | None = None
+    query_plan: dict | None = None

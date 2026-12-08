@@ -54,3 +54,48 @@ def test_broad_overview_uses_complete_snapshot_and_relative_time_asks_for_range(
     assert len(overview.monthly_changes) == 2
     assert recent.status == "clarify" and "2017-02" in recent.message
     assert not recent.evidence
+
+
+def test_short_month_followup_keeps_the_previous_metric_year_and_state(csv_dir, tmp_path):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    prior = run_agent(
+        "2017 年 1 月 SP 州的有效订单", model=FakeModel([
+            {"intent": "query", "metric": "orders", "start_month": "2017-01", "state": "SP"},
+        ]), db_path=db,
+    )
+    model = FakeModel([{"intent": "clarify"}] * 3)
+    response = run_agent("那2月呢？", model=model, db_path=db, reference=prior)
+    missing_context = run_agent("那2月呢？", model=model, db_path=db)
+    ambiguous_year = run_agent("那12月呢？", model=model, db_path=db, reference=prior)
+
+    assert response.status == "ok" and response.metric == "orders"
+    assert response.evidence[0].params == ("2017-02-01", "2017-03-01", "SP")
+    assert "客户州 SP" in response.scope_note
+    assert missing_context.status == ambiguous_year.status == "clarify"
+
+
+def test_mixed_question_keeps_the_comparison_and_adds_playbook_advice(csv_dir, tmp_path):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    response = run_agent(
+        "先看2017年2月销售额比1月跌了多少，再给出改善办法。", db_path=db,
+        model=FakeModel([
+            {"intent": "compare", "metric": "sales", "start_month": "2017-02"},
+            {"source_ids": ["stock-recovery"]},
+        ]),
+    )
+
+    assert response.status == "ok" and response.analysis["delta"] == "-90.00"
+    assert response.evidence and len(response.advice) == 3
+
+
+def test_promotion_effect_question_explains_missing_evidence(csv_dir, tmp_path):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    response = run_agent(
+        "这份订单数据能看出哪次促销最有效吗？", db_path=db, model=FakeModel([{"intent": "clarify"}]),
+    )
+
+    assert response.is_explanation and "对照组" in response.message
+    assert not response.evidence
