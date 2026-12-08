@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class QueryPlan(BaseModel):
-    intent: Literal["query", "compare", "clarify", "reject"]
+    intent: Literal["query", "compare", "advise", "clarify", "reject"]
     metric: Literal["sales", "orders", "aov", "payments"] | None = None
     start_month: str | None = None
     end_month: str | None = None
@@ -51,6 +51,16 @@ class MonthlyChange:
     percent: str | None = None
 
 
+@dataclass(frozen=True)
+class AdviceCard:
+    id: str
+    title: str
+    source: str
+    use_when: str
+    steps: tuple[str, ...]
+    measure: str
+
+
 @dataclass
 class AgentResponse:
     status: Literal["ok", "clarify", "no_data", "rejected", "error"]
@@ -65,3 +75,4 @@ class AgentResponse:
     output_tokens: int | None = None
     monthly_changes: list[MonthlyChange] = field(default_factory=list)
     scope_note: str | None = None
+    advice: list[AdviceCard] = field(default_factory=list)

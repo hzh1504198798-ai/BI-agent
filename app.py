@@ -30,6 +30,7 @@ EXAMPLES = {
         "intent": "compare", "metric": "sales", "start_month": "2017-11", "end_month": "2018-01", "dimension": "month",
     }),
     "月份澄清": ("帮我看看销售额。", {"intent": "clarify"}),
+    "销售增长建议": ("给我提出几个可以执行的提高销售额的办法", {"intent": "advise"}),
     "只读请求验证": ("修改上个月订单的商品金额。", {"intent": "reject"}),
 }
 DEFAULT_EXAMPLE = "2017 年 12 月销售变化"
@@ -70,6 +71,11 @@ def _render_dialog(question: str, response: AgentResponse, source: str | None) -
         st.caption(f"结果来源：{source}")
     with st.chat_message("user"):
         st.text(question)
+    if getattr(response, "advice", None):
+        with st.container(key="bi_conclusion"):
+            st.subheader("经营建议")
+            st.markdown(response.message)
+        return
     if response.status == "ok":
         with st.container(key="bi_conclusion"):
             st.subheader("经营结论")
@@ -206,6 +212,22 @@ def _render_charts(response: AgentResponse) -> None:
 
 
 def _render_results(response: AgentResponse | None) -> None:
+    advice = getattr(response, "advice", None)
+    if advice:
+        actions, sources = st.tabs(["执行建议", "知识依据"])
+        with actions:
+            for number, card in enumerate(advice, start=1):
+                st.subheader(card.title)
+                st.markdown("\n".join(f"{step_number}. {step}" for step_number, step in enumerate(card.steps, start=1)))
+                st.markdown(f"**如何验证**　{card.measure}")
+                st.caption(f"依据 [{number}]")
+        with sources:
+            for number, card in enumerate(advice, start=1):
+                with st.expander(f"[{number}] {card.title}", expanded=number == 1):
+                    st.caption(f"{card.source} · {card.id}")
+                    st.write(card.use_when)
+            st.caption(f"追踪编号 {response.trace_id}")
+        return
     charts, details, evidence = st.tabs(["结果与图表", "明细数据", "口径与 SQL"])
     if response is None:
         charts.info("提交问题或运行一个功能示例后，这里会显示指标和图表。")
@@ -258,11 +280,12 @@ def _render_test_controls(config, history, default_example: str) -> None:
         question, plan = EXAMPLES[example]
         st.caption(question)
         if st.button("运行功能示例", type="primary", key="run_demo"):
-            _record(history, config, question, FakeModel([plan]), source=DEMO_SOURCE)
+            responses = [plan, {"source_ids": []}] if plan["intent"] == "advise" else [plan]
+            _record(history, config, question, FakeModel(responses), source=DEMO_SOURCE)
             st.rerun()
         return
 
-    st.caption("可查商品销售额、有效订单量、客单价和支付金额。提问时可指定月份、州或品类。")
+    st.caption("可查商品销售额、有效订单量、客单价和支付金额，也可询问销售增长建议。查数时可指定月份、州或品类。")
     question = st.text_area(
         "输入业务问题", key="bi_question", max_chars=2000,
         placeholder="例如：2017 年 12 月商品销售额为什么下降？", height=85,
