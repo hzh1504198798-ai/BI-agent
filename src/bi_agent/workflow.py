@@ -39,6 +39,7 @@ MONTH_RANGE = re.compile(
     r"(?P<last_month>1[0-2]|0?[1-9])(?:\s*月)?(?![0-9])"
 )
 MONTHS_PER_ITEMS_QUERY = 3
+ATTRIBUTION_WORDS = re.compile(r"为什么|原因|归因|驱动|拖累|拉动")
 DATED_MONTH = re.compile(r"(?<!\d)(\d{4})\s*(?:年\s*|[-/])(1[0-2]|0?[1-9])(?:\s*月)?(?!\d)")
 REVIEW_TERMS = re.compile(r"点评(?:原因|数据|内容)|评价(?:原因|数据|内容)|评分|好评|差评|评星|评论(?:原因|数据|内容)")
 YEAR_REFERENCE = re.compile(r"(?<!\d)\d{4}\s*(?:年|(?=[-/]\d)|$)")
@@ -177,10 +178,11 @@ def _compare_month_range(state: AgentState, db_path: Path, trace_path: Path | No
         raise QueryFailure("database_unavailable") from exc
     if not records:
         return _new_response(state, "no_data", "指定月份没有符合筛选条件的记录。", evidence=queries)
-    message, changes = render_monthly_report(plan.metric, months, records)
+    explain_sales = plan.metric == "sales" and bool(ATTRIBUTION_WORDS.search(state["question"]))
+    message, changes, period_factors = render_monthly_report(plan.metric, months, records, explain_sales=explain_sales)
     return _new_response(
         state, "ok", message, evidence=queries, metric=plan.metric,
-        period=(plan.start_month, plan.end_month), monthly_changes=changes,
+        period=(plan.start_month, plan.end_month), monthly_changes=changes, sales_period_factors=period_factors,
         rows=[ReportRow(row.month, row.value) for row in changes],
     )
 
@@ -312,7 +314,7 @@ def build_v1_graph(model: Model, db_path: Path, trace_path: Path | None = None):
             plan = QueryPlan(intent="compare", metric="orders", start_month=order_review_period[0],
                              end_month=order_review_period[1], dimension="month")
             state = {**state, "plan": plan}
-        elif re.search(r"环比|同比|变化|变动|增减|涨跌|较上月|比上月", question):
+        elif ATTRIBUTION_WORDS.search(question) or re.search(r"环比|同比|变化|变动|波动|增减|涨跌|较上月|比上月", question):
             requested_range = _requested_month_range(question)
             explicit_months = sorted({
                 f"{year}-{int(month):02}" for year, month in DATED_MONTH.findall(question)

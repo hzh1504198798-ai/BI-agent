@@ -59,14 +59,19 @@ def test_full_history_trend_uses_bounded_queries_and_keeps_cross_window_changes(
 
     monkeypatch.setattr("bi_agent.workflow.execute_readonly_sql", enforce_query_window)
     model = FakeModel([{"intent": "compare", "metric": "sales", "start_month": "2017-01", "end_month": "2018-08"}])
-    result = run_agent("从2017年1月年至2018年8月的所有销售额信息进行总结，并分析其变化趋势", model=model, db_path=db)
+    result = run_agent("从2017年1月年至2018年8月总结销售额变化并解释原因", model=model, db_path=db)
 
     assert result.status == "ok", result.message
     assert len(result.monthly_changes) == 20
     assert result.monthly_changes[3].delta == "30.00"
     assert result.monthly_changes[3].percent == "25.00"
+    assert result.monthly_changes[3].factors == {"order_count": "0.00", "order_value": "30.00"}
+    assert result.monthly_changes[3].order_count == 1
+    assert result.monthly_changes[3].aov == "150.00"
+    assert result.sales_period_factors == {"order_count": "-100.00", "order_value": "50.00"}
     assert result.evidence[0].params == ("2017-01-01", "2017-04-01")
     assert result.evidence[-1].params[-1] == "2018-09-01"
     assert all(left.params[1] == right.params[0] for left, right in zip(result.evidence, result.evidence[1:]))
     assert "累计销售额 2,980.00 BRL" in result.message
     assert "2017-01 为最高月" in result.message
+    assert "最大环比下跌" in result.message and "订单量贡献 -100.00 BRL" in result.message

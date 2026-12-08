@@ -9,14 +9,59 @@ def _format_percent(percent: Decimal | None) -> str | None:
     return f"{percent.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}" if percent is not None else None
 
 
-def render_monthly_report(metric: str, months: list[str], records: list[dict]) -> tuple[str, list[MonthlyChange]]:
-    values = {record["label"]: result_value(metric, record) for record in records}
+def _sales_factors(previous: dict | None, current: dict | None) -> dict[str, str] | None:
+    if not previous or not current:
+        return None
+    factors = decompose_order_value(
+        previous["sales_cents"], previous["order_count"], current["sales_cents"], current["order_count"],
+    )
+    if factors is None:
+        return None
+    # Assign the rounding remainder to order value so the displayed contributions add to the cent.
+    volume_cents = factors["order_count"].quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    value_cents = current["sales_cents"] - previous["sales_cents"] - volume_cents
+    return {"order_count": format_money(volume_cents), "order_value": format_money(value_cents)}
+
+
+def _describe_factors(factors: dict[str, str] | None) -> str:
+    if factors is None:
+        return "有月份缺少有效订单，无法拆出客单价贡献。"
+    volume = Decimal(factors["order_count"])
+    value = Decimal(factors["order_value"])
+    return f"订单量贡献 {volume:+,.2f} BRL，客单价贡献 {value:+,.2f} BRL。"
+
+
+def _summarize_sales_drivers(rows: list[MonthlyChange], period_factors: dict[str, str] | None) -> str:
+    lines = [f"- **首月至末月（{rows[0].month} → {rows[-1].month}）**　{_describe_factors(period_factors)}"]
+    if len(rows) > 2:
+        months = list(zip(rows, rows[1:]))
+        highest = max(months, key=lambda pair: Decimal(pair[1].delta))
+        lowest = min(months, key=lambda pair: Decimal(pair[1].delta))
+        for label, (previous, current), direction in (("上涨", highest, 1), ("下跌", lowest, -1)):
+            delta = Decimal(current.delta)
+            if delta * direction > 0:
+                lines.append(
+                    f"- **最大环比{label}（{previous.month} → {current.month}）**　"
+                    f"销售额 {delta:+,.2f} BRL。{_describe_factors(current.factors)}"
+                )
+    return (
+        "**销售额量价归因**\n\n" + "\n".join(lines)
+        + "\n\n环比涨跌按金额选取。促销、流量或库存等业务原因需要结合对应记录验证。"
+    )
+
+
+def render_monthly_report(
+    metric: str, months: list[str], records: list[dict], *, explain_sales: bool = False,
+) -> tuple[str, list[MonthlyChange], dict[str, str] | None]:
+    records_by_month = {record["label"]: record for record in records}
+    values = {month: result_value(metric, record) for month, record in records_by_month.items()}
     no_orders = 0 if metric in {"sales", "orders"} else None
     render = str if metric == "orders" else format_money
     unit = "单" if metric == "orders" else "BRL"
     rows = []
     lines = []
     previous = None
+    previous_record = None
     for month in months:
         value = values.get(month, no_orders)
         shown = render(value) if value is not None else "不可计算"
@@ -32,9 +77,17 @@ def render_monthly_report(metric: str, months: list[str], records: list[dict]) -
             line += f"，较上月 {Decimal(delta):+,} {unit}（{ratio}）"
         elif rows:
             line += "，缺少可比数值"
-        rows.append(MonthlyChange(month, shown, delta, percent))
+        if explain_sales:
+            record = records_by_month.get(month)
+            count = record["order_count"] if record else 0
+            aov = format_money(Decimal(record["sales_cents"]) / count) if count else None
+            rows.append(MonthlyChange(month, shown, delta, percent, count, aov, _sales_factors(previous_record, record)))
+            previous_record = record
+        else:
+            rows.append(MonthlyChange(month, shown, delta, percent))
         lines.append(line)
         previous = value
+    summary = f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines)
     if metric == "sales" and len(rows) > 6:
         amounts = {row.month: Decimal(row.value) for row in rows}
         highest = max(amounts, key=amounts.__getitem__)
@@ -50,8 +103,11 @@ def render_monthly_report(metric: str, months: list[str], records: list[dict]) -
             f"{highest} 为最高月（{amounts[highest]:,.2f} BRL），"
             f"{lowest} 为最低月（{amounts[lowest]:,.2f} BRL）。逐月金额和环比见「明细数据」。"
         )
-        return summary, rows
-    return f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines), rows
+    period_factors = None
+    if explain_sales:
+        period_factors = _sales_factors(records_by_month.get(months[0]), records_by_month.get(months[-1]))
+        summary += "\n\n" + _summarize_sales_drivers(rows, period_factors)
+    return summary, rows, period_factors
 
 
 def render_report(metric: str, previous: dict, current: dict, dimensions: dict[str, list[dict]]) -> tuple[str, dict]:
@@ -60,16 +116,12 @@ def render_report(metric: str, previous: dict, current: dict, dimensions: dict[s
     render = str if metric == "orders" else format_money
     change = compare_periods(old, new)
     percentage = _format_percent(change["percent"])
-    factors = None
-    if metric == "sales":
-        factors = decompose_order_value(
-            previous["sales_cents"], previous["order_count"], current["sales_cents"], current["order_count"],
-        )
+    factors = _sales_factors(previous, current) if metric == "sales" else None
     analysis = {
         "previous_month": previous["month"], "current_month": current["month"],
         "previous": render(old), "current": render(new), "delta": render(change["delta"]),
         "percent": percentage, "dimensions": dimensions,
-        "factors": {name: format_money(value) for name, value in factors.items()} if factors else None,
+        "factors": factors,
     }
     message = (
         f"{previous['month']} → {current['month']} · {resolve_metric(metric)['label']} "

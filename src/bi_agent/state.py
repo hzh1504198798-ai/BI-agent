@@ -49,6 +49,9 @@ class MonthlyChange:
     value: str
     delta: str | None = None
     percent: str | None = None
+    order_count: int | None = None
+    aov: str | None = None
+    factors: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -76,3 +79,4 @@ class AgentResponse:
     monthly_changes: list[MonthlyChange] = field(default_factory=list)
     scope_note: str | None = None
     advice: list[AdviceCard] = field(default_factory=list)
+    sales_period_factors: dict[str, str] | None = None

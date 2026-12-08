@@ -81,7 +81,8 @@ def _render_dialog(question: str, response: AgentResponse, source: str | None) -
             st.subheader("经营结论")
             st.markdown(_conclusion(response))
         st.subheader("执行记录")
-        final_step = "归因与结果核对" if response.analysis and response.analysis["dimensions"] else "生成查询结果"
+        has_attribution = (response.analysis and response.analysis["dimensions"]) or getattr(response, "sales_period_factors", None)
+        final_step = "归因与结果核对" if has_attribution else "生成查询结果"
         steps = ("确认指标口径", "只读 SQL 查数", final_step)
         st.html('<ol class="bi-steps">' + "".join(
             f'<li><span class="bi-step-icon" aria-hidden="true">✓</span>'
@@ -101,14 +102,23 @@ def _render_details(response: AgentResponse) -> None:
     if response.monthly_changes:
         unit = "单" if response.metric == "orders" else "BRL"
         st.subheader("逐月金额与环比" if unit == "BRL" else "逐月订单量与环比")
-        st.dataframe([
-            {
+        show_factors = any(getattr(row, "order_count", None) is not None for row in response.monthly_changes)
+        rows = []
+        for row in response.monthly_changes:
+            details = {
                 "月份": row.month, f"结果（{unit}）": row.value,
                 f"较上月变动（{unit}）": row.delta if row.delta is not None else "—",
                 "环比": f"{row.percent}%" if row.percent is not None else "—",
             }
-            for row in response.monthly_changes
-        ], hide_index=True)
+            if show_factors:
+                factors = row.factors or {}
+                details.update({
+                    "有效订单量": row.order_count, "客单价（BRL）": row.aov or "—",
+                    "订单量贡献（BRL）": factors.get("order_count", "—"),
+                    "客单价贡献（BRL）": factors.get("order_value", "—"),
+                })
+            rows.append(details)
+        st.dataframe(rows, hide_index=True)
     elif response.rows:
         st.dataframe([{"分组": row.label, "结果": row.value} for row in response.rows], hide_index=True)
     if response.analysis:
@@ -155,6 +165,11 @@ def _render_charts(response: AgentResponse) -> None:
         else:
             st.info("这段时间没有可绘制的数值，可查看「明细数据」。")
         st.caption("各月结果和相邻月份的变动见「明细数据」。")
+        period_factors = getattr(response, "sales_period_factors", None)
+        if period_factors:
+            st.subheader("首月至末月的订单量与客单价贡献")
+            st.altair_chart(factor_contribution_chart(period_factors), width="stretch", theme=None)
+            st.caption("以首月客单价计算订单量贡献，销售额变动的其余部分计入客单价贡献。")
         return
     if not details:
         if not response.rows:
