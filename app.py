@@ -67,10 +67,15 @@ def _conclusion(response: AgentResponse) -> str:
 
 
 def _render_dialog(question: str, response: AgentResponse, source: str | None) -> None:
-    if source:
+    if getattr(response, "is_explanation", False):
+        st.caption("结果来源：指标口径库与快照记录")
+    elif source:
         st.caption(f"结果来源：{source}")
     with st.chat_message("user"):
         st.text(question)
+    if getattr(response, "is_explanation", False):
+        st.info("已整理统计口径和校验信息，可在右侧查看。")
+        return
     if getattr(response, "advice", None):
         with st.container(key="bi_conclusion"):
             st.subheader("经营建议")
@@ -144,6 +149,10 @@ def render_query_evidence(response: AgentResponse) -> None:
         st.caption(f"口径版本 {metric_catalog()['version']}")
     if response.evidence:
         st.subheader("只读 SQL")
+        if reference_id := getattr(response, "reference_trace_id", None):
+            st.caption(f"引用的原分析追踪编号 {reference_id}")
+    elif getattr(response, "is_explanation", False):
+        st.info("本次说明来自指标口径库和 Olist 快照导入记录。")
     else:
         st.info("本次没有可展示的 SQL 依据。")
     for number, query in enumerate(response.evidence, start=1):
@@ -250,7 +259,10 @@ def _render_results(response: AgentResponse | None) -> None:
         evidence.info("执行查询后，在这里查看指标定义、SQL 和查询参数。")
         return
     with charts:
-        if response.status == "clarify":
+        if getattr(response, "is_explanation", False):
+            st.subheader("统计口径与可靠性")
+            st.markdown(response.message)
+        elif response.status == "clarify":
             st.info(response.message)
         elif response.status == "error":
             st.error(response.message)
@@ -267,11 +279,11 @@ def _render_results(response: AgentResponse | None) -> None:
         render_query_evidence(response)
 
 
-def _record(history, config, question, model, *, source, planned_question=None):
+def _record(history, config, question, model, *, source, planned_question=None, reference=None):
     submitted_question = planned_question or question
     with st.spinner("正在分析数据"):
         response = run_agent(
-            submitted_question, model=model, db_path=config.db_path, trace_path=config.trace_path,
+            submitted_question, model=model, db_path=config.db_path, trace_path=config.trace_path, reference=reference,
         )
     history.append((question, response, source, submitted_question))
     del history[:-10]
@@ -300,7 +312,7 @@ def _render_test_controls(config, history, default_example: str) -> None:
             st.rerun()
         return
 
-    st.caption("可查商品销售额、有效订单量、客单价和支付金额，也可询问销售增长建议。查数时可指定月份、州或品类。")
+    st.caption("可查数、看整体趋势或问统计口径，也可询问销售增长建议。查数时可指定月份、州或品类。")
     question = st.text_area(
         "输入业务问题", key="bi_question", max_chars=2000,
         placeholder="例如：2017 年 12 月商品销售额为什么下降？", height=85,
@@ -327,7 +339,15 @@ def _render_test_controls(config, history, default_example: str) -> None:
         previous_question = last[3] if len(last) > 3 else last[0]
         prefix = "" if previous_question != last[0] else "原问题："
         planned_question = f"{prefix}{previous_question}\n补充信息：{question}"
-    _record(history, config, question, model, source=LIVE_SOURCE, planned_question=planned_question)
+    reference = None
+    if history:
+        selected = st.session_state.get(f"record_{last[1].trace_id}", len(history) - 1)
+        candidates = [history[selected], *reversed(history)]
+        reference = next((
+            result for _, result, *_ in candidates if result.status == "ok" and result.metric
+            and result.evidence and not getattr(result, "is_explanation", False)
+        ), None)
+    _record(history, config, question, model, source=LIVE_SOURCE, planned_question=planned_question, reference=reference)
     st.rerun()
 
 

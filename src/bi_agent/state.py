@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class QueryPlan(BaseModel):
-    intent: Literal["query", "compare", "advise", "clarify", "reject"]
+    intent: Literal["query", "compare", "overview", "explain", "advise", "clarify", "reject"]
     metric: Literal["sales", "orders", "aov", "payments"] | None = None
     start_month: str | None = None
     end_month: str | None = None
@@ -80,3 +80,5 @@ class AgentResponse:
     scope_note: str | None = None
     advice: list[AdviceCard] = field(default_factory=list)
     sales_period_factors: dict[str, str] | None = None
+    is_explanation: bool = False
+    reference_trace_id: str | None = None

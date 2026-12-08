@@ -14,14 +14,14 @@ def metric_catalog() -> dict:
     return json.loads((KNOWLEDGE / "metrics.json").read_text(encoding="utf-8"))
 
 
-def retrieve_context(question: str) -> dict:
+def retrieve_context(question: str, *, fallback: bool = True) -> dict:
     metrics = metric_catalog()["metrics"]
     question = question.casefold()
     matches = {
         name: entry for name, entry in metrics.items()
         if any(alias.casefold() in question for alias in entry["aliases"])
     }
-    return matches or metrics
+    return metrics if fallback and not matches else matches
 
 
 def resolve_metric(metric: str) -> dict:

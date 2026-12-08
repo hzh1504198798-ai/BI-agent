@@ -51,7 +51,7 @@ def _summarize_sales_drivers(rows: list[MonthlyChange], period_factors: dict[str
 
 
 def render_monthly_report(
-    metric: str, months: list[str], records: list[dict], *, explain_sales: bool = False,
+    metric: str, months: list[str], records: list[dict], *, explain_sales: bool = False, overview: bool = False,
 ) -> tuple[str, list[MonthlyChange], dict[str, str] | None]:
     records_by_month = {record["label"]: record for record in records}
     values = {month: result_value(metric, record) for month, record in records_by_month.items()}
@@ -87,7 +87,17 @@ def render_monthly_report(
             rows.append(MonthlyChange(month, shown, delta, percent))
         lines.append(line)
         previous = value
-    summary = f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines)
+    overview_lead = ""
+    if overview:
+        count = sum(record["order_count"] for record in records)
+        sales = sum(record["sales_cents"] for record in records)
+        amount = f"{Decimal(format_money(sales)):,.2f}"
+        aov = format_money(Decimal(sales) / count)
+        overview_lead = (
+            f"按历史快照全期（{months[0]} 至 {months[-1]}）汇总。"
+            f"商品销售额 **{amount} BRL**，有效订单 **{count:,} 单**，客单价 **{aov} BRL**。\n\n"
+        )
+    summary = overview_lead + f"**{resolve_metric(metric)['label']}逐月变化**\n\n" + "\n".join(lines)
     if metric == "sales" and len(rows) > 6:
         amounts = {row.month: Decimal(row.value) for row in rows}
         highest = max(amounts, key=amounts.__getitem__)
@@ -97,9 +107,11 @@ def render_monthly_report(
         ends = f"首月 {amounts[first]:,.2f} BRL，末月 {amounts[last]:,.2f} BRL"
         if change is not None:
             ends += f"，末月较首月 {Decimal(change):+.2f}%"
-        summary = (
+        lead = overview_lead or (
             f"**{first} 至 {last}**共 {len(rows)} 个月，累计销售额 {sum(amounts.values()):,.2f} BRL。\n\n"
-            f"{ends}。\n\n"
+        )
+        summary = (
+            lead + f"{ends}。\n\n"
             f"{highest} 为最高月（{amounts[highest]:,.2f} BRL），"
             f"{lowest} 为最低月（{amounts[lowest]:,.2f} BRL）。逐月金额和环比见「明细数据」。"
         )
