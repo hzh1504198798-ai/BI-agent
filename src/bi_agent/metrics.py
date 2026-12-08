@@ -14,8 +14,29 @@ def metric_catalog() -> dict:
     return json.loads((KNOWLEDGE / "metrics.json").read_text(encoding="utf-8"))
 
 
-def retrieve_context(question: str, *, fallback: bool = True) -> dict:
+def dataset_currency(profile: dict) -> str:
+    return profile.get("currency", metric_catalog()["currency"])
+
+
+def available_metrics(profile: dict) -> dict:
     metrics = metric_catalog()["metrics"]
+    if profile.get("source_type") != "uploaded_orders":
+        return metrics
+    definitions = {
+        "sales": "按映射的订单日期汇总销售额列，纳入导入文件中的全部订单。",
+        "orders": "统计导入文件中的订单行数，每行对应一笔订单。",
+        "payments": "汇总映射的实付金额列，空值保留为缺失。",
+        "aov": metrics["aov"]["definition"],
+    }
+    return {
+        name: {**entry, "definition": definitions[name],
+               "dimensions": [dimension for dimension in entry["dimensions"] if dimension in profile["dimensions"]]}
+        for name, entry in metrics.items() if name != "payments" or profile["has_payments"]
+    }
+
+
+def retrieve_context(question: str, *, fallback: bool = True, profile: dict | None = None) -> dict:
+    metrics = available_metrics(profile or {})
     question = question.casefold()
     matches = {
         name: entry for name, entry in metrics.items()
@@ -28,8 +49,9 @@ def resolve_metric(metric: str) -> dict:
     return metric_catalog()["metrics"][metric]
 
 
-def supported_dimension(plan: QueryPlan) -> bool:
-    return plan.dimension == "total" or plan.dimension in resolve_metric(plan.metric)["dimensions"]
+def supported_dimension(plan: QueryPlan, profile: dict | None = None) -> bool:
+    metric = available_metrics(profile or {}).get(plan.metric)
+    return bool(metric and (plan.dimension == "total" or plan.dimension in metric["dimensions"]))
 
 
 def generate_sql(plan: QueryPlan, *, use_order_view: bool = False) -> Evidence:

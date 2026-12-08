@@ -1,14 +1,18 @@
 import sqlite3
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import streamlit as st
 
 from bi_agent.dashboard_charts import comparison_chart, contribution_chart, factor_contribution_chart, query_results_chart
 from bi_agent.db import QueryFailure, read_profile
-from bi_agent.metrics import format_money, metric_catalog, resolve_metric
+from bi_agent.metrics import available_metrics, dataset_currency, format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
 from bi_agent.state import AgentResponse, shift_month
+from bi_agent.uploaded_data import CsvMapping, csv_columns, load_order_csv
 from bi_agent.workflow import run_agent
 
 
@@ -34,7 +38,6 @@ EXAMPLES = {
     "只读请求验证": ("修改上个月订单的商品金额。", {"intent": "reject"}),
 }
 DEFAULT_EXAMPLE = "2017 年 12 月销售变化"
-DIMENSION_LABELS = {"state": "州", "category": "品类"}
 LIVE_MODE = "自由提问"
 DEMO_MODE = "功能演示"
 DEMO_SOURCE = "功能演示（预设流程）"
@@ -43,6 +46,16 @@ LIVE_SOURCE = "DeepSeek 真实问答"
 
 def _comparison_label(details: dict) -> str:
     return "同比" if shift_month(details["previous_month"], 12) == details["current_month"] else "环比"
+
+
+def _dimension_label(response: AgentResponse, dimension: str) -> str:
+    if dimension == "category":
+        return "品类"
+    return "地区" if getattr(response, "source_type", "olist") == "uploaded_orders" else "州"
+
+
+def _result_unit(response: AgentResponse) -> str:
+    return "单" if response.metric == "orders" else getattr(response, "currency", "BRL")
 
 
 def _conclusion(response: AgentResponse) -> str:
@@ -105,8 +118,8 @@ def _render_dialog(question: str, response: AgentResponse, source: str | None) -
 
 def _render_details(response: AgentResponse) -> None:
     if response.monthly_changes:
-        unit = "单" if response.metric == "orders" else "BRL"
-        st.subheader("逐月金额与环比" if unit == "BRL" else "逐月订单量与环比")
+        unit = _result_unit(response)
+        st.subheader("逐月订单量与环比" if unit == "单" else "逐月金额与环比")
         show_factors = any(getattr(row, "order_count", None) is not None for row in response.monthly_changes)
         rows = []
         for row in response.monthly_changes:
@@ -118,9 +131,9 @@ def _render_details(response: AgentResponse) -> None:
             if show_factors:
                 factors = row.factors or {}
                 details.update({
-                    "有效订单量": row.order_count, "客单价（BRL）": row.aov or "—",
-                    "订单量贡献（BRL）": factors.get("order_count", "—"),
-                    "客单价贡献（BRL）": factors.get("order_value", "—"),
+                    "有效订单量": row.order_count, f"客单价（{unit}）": row.aov or "—",
+                    f"订单量贡献（{unit}）": factors.get("order_count", "—"),
+                    f"客单价贡献（{unit}）": factors.get("order_value", "—"),
                 })
             rows.append(details)
         st.dataframe(rows, hide_index=True)
@@ -128,25 +141,25 @@ def _render_details(response: AgentResponse) -> None:
         st.dataframe([{"分组": row.label, "结果": row.value} for row in response.rows], hide_index=True)
     if response.analysis:
         details = response.analysis
-        unit = "单" if response.metric == "orders" else "BRL"
+        unit = _result_unit(response)
         st.subheader("两期对比")
         st.dataframe([
             {"比较期": details["previous_month"], f"结果（{unit}）": details["previous"]},
             {"比较期": details["current_month"], f"结果（{unit}）": details["current"]},
         ], hide_index=True)
         for dimension, rows in details["dimensions"].items():
-            label = DIMENSION_LABELS[dimension]
+            label = _dimension_label(response, dimension)
             st.subheader(f"{label}贡献明细")
             st.dataframe([
-                {label: row["label"], "变动（BRL）": format_money(row["delta_cents"])} for row in rows
+                {label: row["label"], f"变动（{unit}）": format_money(row["delta_cents"])} for row in rows
             ], hide_index=True)
 
 
 def render_query_evidence(response: AgentResponse) -> None:
     if response.metric:
         st.subheader("指标口径")
-        st.write(resolve_metric(response.metric)["definition"])
-        st.caption(f"口径版本 {metric_catalog()['version']}")
+        st.write(getattr(response, "definition", None) or resolve_metric(response.metric)["definition"])
+        st.caption("口径来自本次 CSV 映射" if getattr(response, "source_type", "olist") == "uploaded_orders" else f"口径版本 {metric_catalog()['version']}")
     if response.evidence:
         st.subheader("只读 SQL")
         if reference_id := getattr(response, "reference_trace_id", None):
@@ -164,7 +177,7 @@ def render_query_evidence(response: AgentResponse) -> None:
 
 def _render_charts(response: AgentResponse) -> None:
     details = response.analysis
-    unit = "单" if response.metric == "orders" else "BRL"
+    unit = _result_unit(response)
     if response.monthly_changes:
         st.subheader(f"{resolve_metric(response.metric)['label']}逐月趋势")
         chart_result = query_results_chart(response.rows, unit)
@@ -177,7 +190,7 @@ def _render_charts(response: AgentResponse) -> None:
         period_factors = getattr(response, "sales_period_factors", None)
         if period_factors:
             st.subheader("首月至末月的订单量与客单价贡献")
-            st.altair_chart(factor_contribution_chart(period_factors), width="stretch", theme=None)
+            st.altair_chart(factor_contribution_chart(period_factors, currency=unit), width="stretch", theme=None)
             st.caption("以首月客单价计算订单量贡献，销售额变动的其余部分计入客单价贡献。")
         return
     if not details:
@@ -222,17 +235,17 @@ def _render_charts(response: AgentResponse) -> None:
     if selected:
         chart_panel, ranking = st.columns([1.25, 1])
         with ranking:
-            st.subheader(f"各{DIMENSION_LABELS[selected]}销售额贡献")
-            st.altair_chart(contribution_chart(dimensions[selected]), width="stretch", theme=None)
+            st.subheader(f"各{_dimension_label(response, selected)}销售额贡献")
+            st.altair_chart(contribution_chart(dimensions[selected], currency=unit), width="stretch", theme=None)
             st.caption("按变动幅度列前 3 项，负值表示拖累。")
     with chart_panel.container():
         st.subheader("商品销售额对比" if response.metric == "sales" else "两期对比")
         st.altair_chart(comparison_chart(details, unit), width="stretch", theme=None)
     if details["factors"]:
         st.subheader("订单量与客单价贡献")
-        st.altair_chart(factor_contribution_chart(details["factors"]), width="stretch", theme=None)
-        st.caption("以销售额变动金额（BRL）衡量，负值表示拖累，正值表示拉动。")
-    st.caption(resolve_metric(response.metric)["definition"])
+        st.altair_chart(factor_contribution_chart(details["factors"], currency=unit), width="stretch", theme=None)
+        st.caption(f"以销售额变动金额（{unit}）衡量，负值表示拖累，正值表示拉动。")
+    st.caption(getattr(response, "definition", None) or resolve_metric(response.metric)["definition"])
 
 
 def _render_advice(response: AgentResponse, actions, sources) -> None:
@@ -303,7 +316,56 @@ def _fill_question(question: str) -> None:
     st.session_state.bi_question = question
 
 
-def _render_test_controls(config, history, default_example: str) -> None:
+def _mapped_column(columns, label, aliases, *, optional=False):
+    options = [None, *columns] if optional else columns
+    default = next((column for column in columns if column.casefold() in aliases), None)
+    return st.selectbox(label, options, index=options.index(default) if default else 0,
+                        format_func=lambda value: value if value is not None else "不使用")
+
+
+def _active_dataset(config):
+    with st.expander("导入或切换数据集"):
+        if st.session_state.get("uploaded_db") and st.button("切回内置数据集"):
+            st.session_state.pop("uploaded_db")
+            st.rerun()
+        st.caption("上传订单 CSV。每行对应一笔订单，日期和销售额为必填映射。请在导入前筛出要纳入分析的订单。")
+        file = st.file_uploader("订单 CSV", type=["csv"], key="order_csv_upload")
+        if file is not None:
+            payload = file.getvalue()
+            try:
+                columns = csv_columns(payload)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                with st.form("order_csv_mapping"):
+                    left, right = st.columns(2)
+                    with left:
+                        date = _mapped_column(columns, "订单日期列", {"订单日期", "日期", "下单时间", "order_date", "date", "purchased_at"})
+                        sales = _mapped_column(columns, "销售额列", {"销售额", "商品销售额", "订单金额", "金额", "sales", "amount", "revenue"})
+                        currency = st.text_input("币种代码", value="CNY", max_chars=3)
+                        order_id = _mapped_column(columns, "订单编号列", {"订单编号", "订单号", "order_id"}, optional=True)
+                    with right:
+                        region = _mapped_column(columns, "地区列", {"地区", "省份", "region", "state"}, optional=True)
+                        category = _mapped_column(columns, "品类列", {"品类", "类别", "category"}, optional=True)
+                        payment = _mapped_column(columns, "实付金额列", {"实付金额", "支付金额", "payment", "paid_amount"}, optional=True)
+                    submitted = st.form_submit_button("导入并启用", type="primary")
+                if submitted:
+                    if "csv_workspace" not in st.session_state:
+                        st.session_state.csv_workspace = TemporaryDirectory(prefix="bi-orders-")
+                    db_path = Path(st.session_state.csv_workspace.name) / f"orders-{uuid4().hex}.db"
+                    try:
+                        load_order_csv(payload, db_path, CsvMapping(date, sales, order_id, region, category, payment), currency=currency)
+                    except (ValueError, OSError, sqlite3.DatabaseError) as exc:
+                        st.error(f"导入失败。{exc}")
+                    else:
+                        st.session_state.uploaded_db = db_path
+                        st.session_state["uploaded_history"] = []
+                        st.rerun()
+    path = st.session_state.get("uploaded_db")
+    return replace(config, db_path=path) if path else config
+
+
+def _render_test_controls(config, history, default_example: str, examples: dict, profile: dict) -> None:
     mode = DEMO_MODE
     if config.api_key:
         mode = st.radio("测试方式", [LIVE_MODE, DEMO_MODE], key="bi_test_mode", horizontal=True)
@@ -311,10 +373,10 @@ def _render_test_controls(config, history, default_example: str) -> None:
         st.caption("当前可运行功能演示。配置 DeepSeek 密钥后可自由提问。")
     if mode == DEMO_MODE:
         example = st.radio(
-            "选择要测试的功能", list(EXAMPLES), index=list(EXAMPLES).index(default_example),
+            "选择要测试的功能", list(examples), index=list(examples).index(default_example),
             key="demo_example", horizontal=True,
         )
-        question, plan = EXAMPLES[example]
+        question, plan = examples[example]
         st.caption(question)
         if st.button("运行功能示例", type="primary", key="run_demo"):
             responses = [plan, {"source_ids": []}] if plan["intent"] == "advise" else [plan]
@@ -322,7 +384,8 @@ def _render_test_controls(config, history, default_example: str) -> None:
             st.rerun()
         return
 
-    st.caption("可查数、看整体趋势或问统计口径，也可询问销售增长建议。查数时可指定月份、州或品类。")
+    labels = "、".join(entry["label"] for entry in available_metrics(profile).values())
+    st.caption(f"当前可查询{labels}。也可询问统计口径和销售增长建议。")
     question = st.text_area(
         "输入业务问题", key="bi_question", max_chars=2000,
         placeholder="例如：2017 年 12 月商品销售额为什么下降？", height=85,
@@ -335,7 +398,7 @@ def _render_test_controls(config, history, default_example: str) -> None:
     submit, sample = st.columns(2, gap="small")
     sample.button(
         "填入示例", key="fill_example", on_click=_fill_question,
-        args=(EXAMPLES[default_example][0],),
+        args=(examples[default_example][0],),
     )
     if not submit.button("提交分析", type="primary", key="run_question", disabled=not question.strip()):
         return
@@ -362,27 +425,40 @@ def _render_test_controls(config, history, default_example: str) -> None:
 
 
 def render_chat_interface() -> None:
-    st.set_page_config(page_title="Olist BI 分析台", layout="wide")
+    imported = bool(st.session_state.get("uploaded_db"))
+    title = "电商 BI 分析台" if imported else "Olist BI 分析台"
+    dataset_label = "自有订单 CSV" if imported else "Olist 历史数据"
+    st.set_page_config(page_title=title, layout="wide")
     st.html(Path(__file__).with_name("app.css"))
-    st.html("""
+    st.html(f"""
         <header class="bi-header">
-            <h1>Olist BI 分析台</h1>
-            <span class="bi-source">Olist 历史数据</span>
+            <h1>{title}</h1>
+            <span class="bi-source">{dataset_label}</span>
             <span class="bi-readonly">只读查询</span>
         </header>
     """)
-    config = load_config()
+    config = _active_dataset(load_config())
     try:
         profile = read_profile(config.db_path)
     except (OSError, sqlite3.DatabaseError, QueryFailure):
-        st.info("请先依照 README 导入 Olist 的五张核心表。")
+        st.info("请上传订单 CSV，或依照 README 导入 Olist 的五张核心表。")
         return
     months = profile["complete_months"]
     if months:
-        st.caption(f"历史快照 · 可分析月份 {months[0]} 至 {months[-1]} · 金额单位 BRL")
-    history = st.session_state.setdefault("history", [])
+        st.caption(f"{dataset_label} · 可分析月份 {months[0]} 至 {months[-1]} · 金额单位 {dataset_currency(profile)}")
+    if imported:
+        st.caption(f"实际记录覆盖 {profile['source_start'][:10]} 至 {profile['source_end'][:10]}，共 {profile['eligible_orders']:,} 单。")
+    history = st.session_state.setdefault("uploaded_history" if imported else "history", [])
     default_example = "单月商品销售额"
-    if {"2017-11", "2017-12"}.issubset(months):
+    examples = EXAMPLES
+    if imported:
+        month = months[-1]
+        examples = {
+            default_example: (f"{month} 的商品销售额是多少？", {"intent": "query", "metric": "sales", "start_month": month}),
+            "整体销售表现": ("概括一下整体销售表现", {"intent": "overview"}),
+            "统计口径": ("当前数据是如何统计的？", {"intent": "explain"}),
+        }
+    elif {"2017-11", "2017-12"}.issubset(months):
         default_example = DEFAULT_EXAMPLE
         if not history and not config.api_key:
             question, plan = EXAMPLES[DEFAULT_EXAMPLE]
@@ -392,7 +468,7 @@ def render_chat_interface() -> None:
         left, right = st.columns([0.9, 1.4], gap="medium")
         with left, st.container(border=True, key="bi_dialog"):
             st.subheader("分析对话")
-            _render_test_controls(config, history, default_example)
+            _render_test_controls(config, history, default_example, examples, profile)
             selected = len(history) - 1
             if len(history) > 1:
                 selected = st.selectbox(

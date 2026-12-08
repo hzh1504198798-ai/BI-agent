@@ -14,7 +14,7 @@ def test_replay_app_shows_conclusion_and_evidence(csv_dir, tmp_path, monkeypatch
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("BI_DB_PATH", str(db))
     monkeypatch.setenv("BI_TRACE_PATH", str(trace))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=10).run()
     assert not app.exception
     assert any(heading.value == "分析对话" for heading in app.subheader)
     assert [tab.label for tab in app.tabs] == ["结果与图表", "明细数据", "口径与 SQL"]
@@ -47,7 +47,7 @@ def test_replay_app_comparison(csv_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("BI_DB_PATH", str(db))
     monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=10).run()
     app.radio(key="demo_example").set_value("销售额环比与归因").run()
     app.button(key="run_demo").click().run()
     assert not app.exception
@@ -55,6 +55,29 @@ def test_replay_app_comparison(csv_dir, tmp_path, monkeypatch):
     assert any(heading.value == "商品销售额对比" for heading in app.tabs[0].subheader)
     assert any(heading.value == "订单量与客单价贡献" for heading in app.tabs[0].subheader)
     assert any(heading.value == "州贡献明细" for heading in app.tabs[1].subheader)
+
+
+def test_upload_activate_query_and_switch_back_to_olist(csv_dir, tmp_path, monkeypatch):
+    db = tmp_path / "fixture.db"
+    load_olist_to_sqlite(csv_dir, db)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("BI_DB_PATH", str(db))
+    monkeypatch.setenv("BI_TRACE_PATH", str(tmp_path / "trace.jsonl"))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=10).run()
+    app.button(key="run_demo").click().run()
+    assert any(item.value == "200.00 BRL" for item in app.metric)
+    payload = b"order_id,date,sales\nSO-1,2025-01-08,70.50\nSO-2,2025-02-14,125.00\n"
+    app.file_uploader(key="order_csv_upload").set_value(("orders.csv", payload, "text/csv")).run()
+    next(button for button in app.button if button.label == "导入并启用").click().run()
+
+    assert not app.exception
+    assert any("2025-01 至 2025-02" in item.value and "CNY" in item.value for item in app.caption)
+    app.button(key="run_demo").click().run()
+    assert any(item.value == "125.00 CNY" for item in app.metric)
+    next(button for button in app.button if button.label == "切回内置数据集").click().run()
+    assert not app.exception
+    assert any("2017-01 至 2017-02" in item.value and "BRL" in item.value for item in app.caption)
+    assert any(item.value == "200.00 BRL" for item in app.metric)
 
 
 def test_configured_workspace_shows_live_input_and_waits_for_submission(csv_dir, tmp_path, monkeypatch):

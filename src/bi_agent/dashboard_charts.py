@@ -36,7 +36,7 @@ def comparison_chart(analysis: dict, unit: str):
     ]
     x = alt.X("label:N", sort=[row["label"] for row in rows], title=None, axis=alt.Axis(labelAngle=0))
     scale = alt.Scale(domain=[0, max(1, *(row["amount"] for row in rows)) * 1.16], nice=False)
-    ticks = alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4) if unit == "BRL" else alt.Axis(format=",.0f", tickCount=4)
+    ticks = alt.Axis(format=",.0f", tickCount=4) if unit == "单" else alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4)
     source = alt.Chart(alt.Data(values=rows)).encode(
         x=x,
         y=alt.Y("amount:Q", title=unit, scale=scale, axis=ticks),
@@ -49,14 +49,14 @@ def comparison_chart(analysis: dict, unit: str):
     return _style(alt.layer(bars, labels).properties(height=210))
 
 
-def factor_contribution_chart(factors: dict):
+def factor_contribution_chart(factors: dict, *, currency: str = "BRL"):
     return contribution_chart([
         {"label": "订单量贡献", "delta_cents": int(Decimal(factors["order_count"]) * 100)},
         {"label": "客单价贡献", "delta_cents": int(Decimal(factors["order_value"]) * 100)},
-    ], height=105)
+    ], height=105, currency=currency)
 
 
-def contribution_chart(rows: list[dict], *, height: int = 210):
+def contribution_chart(rows: list[dict], *, height: int = 210, currency: str = "BRL"):
     ranked = sorted(rows, key=lambda row: (-abs(row["delta_cents"]), row["label"]))[:3]
     values = [
         {
@@ -72,14 +72,15 @@ def contribution_chart(rows: list[dict], *, height: int = 210):
     right_margin = span * (0.48 if max(amounts) >= 0 else 0.07)
     scale = alt.Scale(domain=[minimum - left_margin, maximum + right_margin], nice=False)
     ticks = alt.Axis(labelExpr=CURRENCY_TICKS, tickCount=4)
+    axis_title = f"变动（{currency}）"
     chart = (
         alt.Chart(alt.Data(values=values))
         .encode(
             y=alt.Y("label:N", title=None, sort=[row["label"] for row in values], axis=alt.Axis(labelLimit=100)),
             x=alt.X(
-                "amount:Q", title="变动（BRL）", scale=scale, axis=ticks,
+                "amount:Q", title=axis_title, scale=scale, axis=ticks,
             ),
-            tooltip=[alt.Tooltip("label:N", title="分组"), alt.Tooltip("display:N", title="变动（BRL）")],
+            tooltip=[alt.Tooltip("label:N", title="分组"), alt.Tooltip("display:N", title=axis_title)],
         )
     )
     bars = chart.mark_bar(size=21, cornerRadius=3).encode(
@@ -87,7 +88,7 @@ def contribution_chart(rows: list[dict], *, height: int = 210):
         color=alt.condition("datum.amount < 0", alt.value(NEGATIVE), alt.value(POSITIVE)),
     )
     baseline = alt.Chart(alt.Data(values=[{}])).mark_rule(color="#64748b").encode(
-        x=alt.XDatum(0, type="quantitative", title="变动（BRL）", scale=scale, axis=ticks),
+        x=alt.XDatum(0, type="quantitative", title=axis_title, scale=scale, axis=ticks),
     )
     left = chart.transform_filter("datum.amount < 0").mark_text(
         align="right", dx=-5, font=FONT, fontSize=11, color="#263451",

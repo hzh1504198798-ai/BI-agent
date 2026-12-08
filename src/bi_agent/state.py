@@ -11,7 +11,7 @@ class QueryPlan(BaseModel):
     start_month: str | None = None
     end_month: str | None = None
     dimension: Literal["total", "month", "state", "category"] = "total"
-    state: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    state: str | None = Field(default=None, min_length=1, max_length=80)
     limit: int = Field(default=20, ge=1, le=100)
     comparison: Literal["previous_month", "previous_year"] = "previous_month"
 
@@ -83,3 +83,6 @@ class AgentResponse:
     is_explanation: bool = False
     reference_trace_id: str | None = None
     query_plan: dict | None = None
+    currency: str = "BRL"
+    source_type: str = "olist"
+    definition: str | None = None
