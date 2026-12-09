@@ -9,7 +9,6 @@ import streamlit as st
 
 from bi_agent.dashboard_charts import comparison_chart, contribution_chart, factor_contribution_chart, query_results_chart
 from bi_agent.db import QueryFailure, read_profile
-from bi_agent.knowledge_ui import render_knowledge_workspace
 from bi_agent.metrics import available_metrics, dataset_currency, format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
 from bi_agent.state import AgentResponse, shift_month
@@ -433,13 +432,10 @@ def render_chat_interface() -> None:
     st.set_page_config(page_title=title, layout="wide")
     st.html(Path(__file__).with_name("app.css"))
     workspace = st.radio(
-        "分析工作台", ["电商 BI", "通用多智能体", "通用数据与知识库"], horizontal=True, key="bi_workspace_mode"
+        "分析工作台", ["电商 BI", "通用多智能体"], horizontal=True, key="bi_workspace_mode"
     )
     if workspace == "通用多智能体":
         render_universal_workspace(load_config())
-        return
-    if workspace == "通用数据与知识库":
-        render_knowledge_workspace(load_config())
         return
     st.html(f"""
         <header class="bi-header">

@@ -49,6 +49,7 @@ def _render_uploader(config: Config) -> None:
     with st.expander("上传数据集", expanded=not summaries):
         st.caption(
             "表格支持 CSV、TSV、XLSX（多工作表会拆成多张表）；文档支持 TXT、Markdown，用于回答制度与口径问题。"
+            "可以逐个选文件，也可以直接选择整个文件夹（保留相对路径）。"
             "单文件上限 200 MB，单次最多 48 个文件、总计 400 MB，单表最多 100 万行。大文件导入会明显更慢。"
         )
         left, right = st.columns(2)
@@ -60,7 +61,14 @@ def _render_uploader(config: Config) -> None:
             documents = st.file_uploader(
                 "业务文档（可选）", type=DOC_TYPES, accept_multiple_files=True, key="universal_docs"
             )
-        selected = [*tables, *documents]
+        folder = st.file_uploader(
+            "或一次性选择整个文件夹",
+            type=[*TABLE_TYPES, *DOC_TYPES],
+            accept_multiple_files="directory",
+            key="universal_folder",
+            help="会读取所选文件夹及其子文件夹中的受支持文件，并保留相对路径。",
+        )
+        selected = [*tables, *documents, *folder]
         if st.button("建立工作区并索引", key="build_universal", type="primary", disabled=not selected):
             payload = [(item.name, item.getvalue()) for item in selected]
             with st.spinner("正在自动建表、剖析结构并写入向量索引"):

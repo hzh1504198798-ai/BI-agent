@@ -117,6 +117,30 @@ def test_workspace_can_be_deleted(monkeypatch, tmp_path):
     assert any("还没有工作区" in item.value for item in app.info)
 
 
+def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
+    """Selecting a directory keeps relative paths and ingests every supported file."""
+    _prepare(monkeypatch, tmp_path)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
+    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
+
+    folder = app.file_uploader(key="universal_folder")
+    assert folder.accept_directory
+    folder.set_value(
+        [
+            ("资料/预算/成本.csv", "部门,成本\n研发,100\n".encode(), "text/csv"),
+            ("资料/实际/成本.csv", "部门,成本\n研发,75\n".encode(), "text/csv"),
+            ("制度/报销.md", "住宿报销需要发票及付款记录。".encode(), "text/markdown"),
+        ]
+    ).run()
+    app.button(key="build_universal").click().run()
+
+    assert not app.exception
+    captions = " ".join(item.value for item in app.caption)
+    assert "2 张表" in captions
+    assert "资料/预算/成本.csv" in captions
+    assert "制度/报销.md" in captions
+
+
 def test_first_visit_explains_how_to_start(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()

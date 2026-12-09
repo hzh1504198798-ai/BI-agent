@@ -1,6 +1,4 @@
-from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
 
 from streamlit.testing.v1 import AppTest
 
@@ -80,54 +78,6 @@ def test_upload_activate_query_and_switch_back_to_olist(csv_dir, tmp_path, monke
     assert not app.exception
     assert any("2017-01 至 2017-02" in item.value and "BRL" in item.value for item in app.caption)
     assert any(item.value == "200.00 BRL" for item in app.metric)
-
-
-def test_general_workspace_uploads_multiple_files_and_retrieves_local_evidence(tmp_path, monkeypatch):
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
-    monkeypatch.setenv("BI_DB_PATH", str(tmp_path / "unused.db"))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=12).run()
-    app.radio(key="bi_workspace_mode").set_value("通用数据与知识库").run()
-    app.file_uploader(key="knowledge_files").set_value([
-        ("budget.csv", "部门,成本\n研发,100\n销售,50\n".encode(), "text/csv"),
-        ("policy.md", "住宿报销需要发票及付款记录。".encode(), "text/markdown"),
-    ]).run()
-    app.button(key="build_knowledge").click().run()
-    app.text_area(key="knowledge_question").set_value("住宿报销需要哪些材料？")
-    app.button(key="ask_knowledge").click().run()
-
-    assert not app.exception
-    assert any("1 张表和 1 份" in item.value for item in app.caption)
-    assert any("policy.md" in item.value and "付款记录" in item.value for item in app.text)
-
-
-def test_general_workspace_imports_folder_and_zip_together(tmp_path, monkeypatch):
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
-    monkeypatch.setenv("BI_DB_PATH", str(tmp_path / "unused.db"))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=12).run()
-    app.radio(key="bi_workspace_mode").set_value("通用数据与知识库").run()
-
-    folder = app.file_uploader(key="knowledge_folder")
-    assert folder.accept_directory
-    folder.set_value([
-        ("资料/预算/成本.csv", "部门,成本\n研发,100\n".encode(), "text/csv"),
-        ("资料/实际/成本.csv", "部门,成本\n研发,75\n".encode(), "text/csv"),
-    ])
-    archive_data = BytesIO()
-    with ZipFile(archive_data, "w") as archive:
-        archive.writestr("制度/报销.txt", "住宿报销需要发票及付款记录。")
-    app.file_uploader(key="knowledge_files").set_value([
-        ("手册.zip", archive_data.getvalue(), "application/zip"),
-    ]).run()
-    app.button(key="build_knowledge").click().run()
-    app.text_area(key="knowledge_question").set_value("住宿报销需要哪些材料？")
-    app.button(key="ask_knowledge").click().run()
-
-    assert not app.exception and not app.error
-    assert any("2 张表和 1 份" in item.value for item in app.caption)
-    text = [item.value for item in app.text]
-    assert any("资料/预算/成本.csv" in item for item in text)
-    assert any("资料/实际/成本.csv" in item for item in text)
-    assert any("手册.zip/制度/报销.txt" in item and "付款记录" in item for item in text)
 
 
 def test_configured_workspace_shows_live_input_and_waits_for_submission(csv_dir, tmp_path, monkeypatch):
