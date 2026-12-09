@@ -63,7 +63,7 @@ def test_upload_build_ask_and_read_evidence(monkeypatch, tmp_path):
 
     captions = " ".join(item.value for item in app.caption)
     assert "1 张表" in captions or "1 张表" in captions
-    assert app.selectbox(key="universal_active").value
+    assert app.radio(key="universal_active").value
 
     app.text_area(key="universal_question").set_value("各品类的销售额分别是多少？")
     app.button(key="ask_universal").click()
@@ -173,17 +173,17 @@ def test_workspace_uses_the_typed_name_and_can_be_renamed(monkeypatch, tmp_path)
     app.button(key="build_universal").click().run()
 
     assert not app.exception
-    captions = " ".join(item.value for item in app.caption)
-    assert "华东销售数据" in captions
+    headings = " ".join(item.value for item in app.markdown)
+    assert "华东销售数据" in headings
     # The internal id stays path-safe, so it is shown separately.
-    workspace_id = app.selectbox(key="universal_active").value
+    workspace_id = app.radio(key="universal_active").value
     assert workspace_id != "华东销售数据"
 
     app.text_input(key=f"rename_{workspace_id}").set_value("2024 年销售").run()
     app.button(key="save_workspace_name").click().run()
     assert not app.exception
-    captions = " ".join(item.value for item in app.caption)
-    assert "2024 年销售" in captions
+    headings = " ".join(item.value for item in app.markdown)
+    assert "2024 年销售" in headings
 
 
 def test_first_visit_explains_how_to_start(monkeypatch, tmp_path):
