@@ -1,0 +1,197 @@
+"""S4 acceptance: supervisor routing, synthesis and the multi-turn contract."""
+
+import pytest
+
+from bi_agent.agents.supervisor import heuristic_plan, run_assistant
+from bi_agent.models import ModelResponse
+
+
+class RoutedModel:
+    """Answers each specialist prompt with a canned payload, checking the role."""
+
+    def __init__(self, *, plan=None, sql=None, docs=None, code=None):
+        self.plan = plan
+        self.sql = sql
+        self.docs = docs
+        self.code = code
+        self.prompts: list[str] = []
+        self.roles: list[str] = []
+
+    def complete(self, prompt: str) -> ModelResponse:
+        self.prompts.append(prompt)
+        if prompt.startswith("You are the supervisor"):
+            self.roles.append("supervisor")
+            return ModelResponse(payload=self.plan)
+        if prompt.startswith("You are the read-only SQL analyst"):
+            self.roles.append("sql")
+            return ModelResponse(payload=self.sql)
+        if prompt.startswith("Answer the question in Chinese"):
+            self.roles.append("documents")
+            return ModelResponse(payload=self.docs)
+        if prompt.startswith("Write Python"):
+            self.roles.append("analyst")
+            return ModelResponse(payload=self.code)
+        raise AssertionError(f"unexpected prompt: {prompt[:60]}")
+
+
+def table_with(build, column):
+    for table in build.tables:
+        if any(item.name == column for item in table.columns):
+            return table.table_name
+    raise AssertionError(f"no table with {column}")
+
+
+@pytest.mark.parametrize(
+    "question,intent",
+    [
+        ("把所有离职员工的记录删掉", "reject"),
+        ("住宿报销需要哪些材料", "documents"),
+        ("公司月薪合计是多少", "query"),
+        ("2017 年销售额为什么下降", "analysis"),
+        ("帮我看看", "clarify"),
+    ],
+)
+def test_heuristic_routing_covers_the_main_intents(question, intent):
+    assert heuristic_plan(question).intent == intent
+
+
+def test_documents_answer_works_without_any_model(hr_workspace):
+    config, build = hr_workspace
+    response = run_assistant(
+        "住宿报销需要哪些材料？",
+        workspace=build.workspace,
+        model=None,
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "ok"
+    assert response.intent == "documents"
+    assert response.citations
+    assert "发票" in response.answer
+
+
+def test_fabricated_citations_are_dropped(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(
+        plan={"intent": "documents"},
+        docs={"answer": "需要护照。", "citations": ["D999"]},
+    )
+    response = run_assistant(
+        "住宿报销需要哪些材料？", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "ok"
+    assert "护照" not in response.answer
+    assert all(item.startswith("D") for item in response.citations)
+    assert "D999" not in response.citations
+
+
+def test_query_path_runs_sql_then_analysis(hr_workspace):
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query", "question": "公司全体员工的月薪合计是多少"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS total FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "公司月薪合计是多少", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "ok"
+    assert response.intent == "query"
+    assert response.rows is not None and response.rows.row_count == 1
+    assert response.analysis is not None
+    assert "804,500" in response.answer
+    assert "关键数字" in response.answer
+    assert model.roles[0] == "supervisor" and model.roles[1] == "sql"
+
+
+def test_reject_path_never_reaches_sql(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "reject"})
+    response = run_assistant(
+        "把所有月薪改成 0", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "rejected"
+    assert "只读" in response.answer
+    assert model.roles == ["supervisor"]
+
+
+def test_clarify_path_returns_the_follow_up_question(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "clarify", "clarify": "请说明要看哪个部门和时间范围。"})
+    response = run_assistant(
+        "帮我看一下", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "clarify"
+    assert response.answer == "请说明要看哪个部门和时间范围。"
+
+
+def test_sql_failure_degrades_to_a_readable_message(hr_workspace):
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT SUM("salary") FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "月薪合计", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "error"
+    assert "校验" in response.answer or "未完成" in response.answer
+    assert "Traceback" not in response.answer
+
+
+def test_history_is_part_of_the_classification_prompt(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "clarify", "clarify": "请补充月份。"})
+    run_assistant(
+        "那上个月呢？",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+        history=[{"question": "公司月薪合计是多少", "answer": "804,500"}],
+    )
+    assert "公司月薪合计是多少" in model.prompts[0]
+
+
+def test_invalid_plan_falls_back_to_heuristics(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "nonsense"})
+    response = run_assistant(
+        "住宿报销需要哪些材料？", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.intent == "documents"
+    assert response.status == "ok"
+
+
+def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "query"})
+    response = run_assistant(
+        "   ", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "clarify"
+    assert model.roles == []
+
+
+def test_cross_dataset_case_file_is_complete():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "evals" / "cross" / "cases.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    assert len(cases) == 36
+    assert {case["dataset"] for case in cases} == {"hr", "shop"}
+    assert len({case["id"] for case in cases}) == 36
+    assert all(case["expect"]["type"] in {"scalar", "row_sum", "contains", "status"} for case in cases)
+    assert sum(1 for case in cases if case["category"] == "boundary") == 3
+    assert sum(1 for case in cases if case["category"] == "doc") == 6
+
+
+def test_case_placeholders_resolve_against_a_real_workspace(hr_workspace):
+    from evals.cross_eval import fill_sql, table_tokens
+
+    config, build = hr_workspace
+    tokens = table_tokens(build.workspace)
+    assert "employees" in tokens and "departments" in tokens
+    sql = fill_sql("SELECT COUNT(*) FROM {employees}", tokens)
+    assert "{" not in sql
+    assert tokens["employees"] in sql

@@ -352,8 +352,14 @@ def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) ->
 def _table_bundle(frame: pd.DataFrame, value_col: str) -> AnalysisBundle:
     values = [float(value) for value in frame[value_col].dropna()]
     total = sum(values)
+    label_col = next(
+        (column for column in frame.columns if not pd.api.types.is_numeric_dtype(frame[column])), None
+    )
+    prefix = ""
+    if len(values) == 1 and label_col is not None and len(frame) == 1:
+        prefix = f"{frame.iloc[0][label_col]} · "
     if len(values) == 1:
-        summary = f"结果 {value_col} 为 {fmt(values[0])}。"
+        summary = f"结果 {prefix}{value_col} 为 {fmt(values[0])}。"
         allowed = values
     else:
         summary = f"查询返回 {len(frame):,} 行，{value_col} 合计 {fmt(total)}，平均 {fmt(total / len(values))}。"

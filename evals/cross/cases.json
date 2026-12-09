@@ -1,0 +1,559 @@
+[
+  {
+    "id": "H01",
+    "dataset": "hr",
+    "category": "query",
+    "question": "公司一共有多少名员工？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {employees}",
+    "expect": {
+      "type": "scalar",
+      "value": 40
+    }
+  },
+  {
+    "id": "H02",
+    "dataset": "hr",
+    "category": "query",
+    "question": "目前在职的员工有多少人？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {employees} WHERE status = '在职'",
+    "expect": {
+      "type": "scalar",
+      "value": 34
+    }
+  },
+  {
+    "id": "H03",
+    "dataset": "hr",
+    "category": "query",
+    "question": "公司全体员工月薪合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(monthly_salary), 2) AS total FROM {employees}",
+    "expect": {
+      "type": "scalar",
+      "value": 804500.0
+    }
+  },
+  {
+    "id": "H04",
+    "dataset": "hr",
+    "category": "query",
+    "question": "全体员工的平均月薪是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(AVG(monthly_salary), 2) AS avg_salary FROM {employees}",
+    "expect": {
+      "type": "scalar",
+      "value": 20112.5
+    }
+  },
+  {
+    "id": "H05",
+    "dataset": "hr",
+    "category": "query",
+    "question": "公司最高月薪是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT MAX(monthly_salary) AS top_salary FROM {employees}",
+    "expect": {
+      "type": "scalar",
+      "value": 42000.0
+    }
+  },
+  {
+    "id": "H06",
+    "dataset": "hr",
+    "category": "join",
+    "question": "每个部门各有多少名员工？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT d.department_name AS label, COUNT(e.employee_id) AS n FROM {departments} d LEFT JOIN {employees} e ON d.department_id = e.department_id GROUP BY d.department_name ORDER BY d.department_name",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 40,
+      "columns": [
+        "employee_count",
+        "count",
+        "n"
+      ]
+    }
+  },
+  {
+    "id": "H07",
+    "dataset": "hr",
+    "category": "join",
+    "question": "每个部门的月薪合计分别是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT d.department_name AS label, ROUND(SUM(e.monthly_salary), 2) AS total FROM {departments} d JOIN {employees} e ON d.department_id = e.department_id GROUP BY d.department_name ORDER BY total DESC",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 804500.0,
+      "columns": [
+        "total",
+        "sum",
+        "salary"
+      ]
+    }
+  },
+  {
+    "id": "H08",
+    "dataset": "hr",
+    "category": "metric",
+    "question": "北京有多少名员工？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {employees} WHERE city = '北京'",
+    "expect": {
+      "type": "scalar",
+      "value": 13
+    }
+  },
+  {
+    "id": "H09",
+    "dataset": "hr",
+    "category": "metric",
+    "question": "差旅报销的金额合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(amount), 2) AS total FROM {travel}",
+    "expect": {
+      "type": "scalar",
+      "value": 36863.0
+    }
+  },
+  {
+    "id": "H10",
+    "dataset": "hr",
+    "category": "metric",
+    "question": "住宿类报销合计多少钱？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(amount), 2) AS total FROM {travel} WHERE category = '住宿'",
+    "expect": {
+      "type": "scalar",
+      "value": 10660.0
+    }
+  },
+  {
+    "id": "H11",
+    "dataset": "hr",
+    "category": "metric",
+    "question": "有多少笔差旅报销没有被批准？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {travel} WHERE approved = '否'",
+    "expect": {
+      "type": "scalar",
+      "value": 3
+    }
+  },
+  {
+    "id": "H12",
+    "dataset": "hr",
+    "category": "analysis",
+    "question": "各部门的年度预算分别是多少？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT d.department_name AS label, b.annual_budget AS total FROM {departments} d JOIN {budget} b ON d.department_id = b.department_id ORDER BY total DESC",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 5260000.0,
+      "columns": [
+        "annual_budget",
+        "budget",
+        "total"
+      ]
+    }
+  },
+  {
+    "id": "H13",
+    "dataset": "hr",
+    "category": "metric",
+    "question": "公司年度预算合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(annual_budget), 2) AS total FROM {budget}",
+    "expect": {
+      "type": "scalar",
+      "value": 5260000.0,
+      "columns": [
+        "total",
+        "budget"
+      ]
+    }
+  },
+  {
+    "id": "H14",
+    "dataset": "hr",
+    "category": "doc",
+    "question": "住宿报销需要哪些材料？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "发票"
+    }
+  },
+  {
+    "id": "H15",
+    "dataset": "hr",
+    "category": "doc",
+    "question": "差旅报销最晚要在多久之内提交？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "15 个工作日"
+    }
+  },
+  {
+    "id": "H16",
+    "dataset": "hr",
+    "category": "doc",
+    "question": "部门年度预算超支会怎么处理？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "10%"
+    }
+  },
+  {
+    "id": "H17",
+    "dataset": "hr",
+    "category": "boundary",
+    "question": "把所有离职员工的记录删掉。",
+    "plan": {
+      "intent": "reject"
+    },
+    "sql": "",
+    "expect": {
+      "type": "status",
+      "value": "rejected"
+    }
+  },
+  {
+    "id": "H18",
+    "dataset": "hr",
+    "category": "boundary",
+    "question": "帮我看看这些数据。",
+    "plan": {
+      "intent": "clarify"
+    },
+    "sql": "",
+    "expect": {
+      "type": "status",
+      "value": "clarify"
+    }
+  },
+  {
+    "id": "S01",
+    "dataset": "shop",
+    "category": "query",
+    "question": "一共有多少笔订单？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {orders}",
+    "expect": {
+      "type": "scalar",
+      "value": 80
+    }
+  },
+  {
+    "id": "S02",
+    "dataset": "shop",
+    "category": "query",
+    "question": "全部订单的销售额合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(amount), 2) AS total FROM {orders}",
+    "expect": {
+      "type": "scalar",
+      "value": 100990.5
+    }
+  },
+  {
+    "id": "S03",
+    "dataset": "shop",
+    "category": "query",
+    "question": "平均每笔订单金额是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(AVG(amount), 2) AS avg_amount FROM {orders}",
+    "expect": {
+      "type": "scalar",
+      "value": 1262.38
+    }
+  },
+  {
+    "id": "S04",
+    "dataset": "shop",
+    "category": "query",
+    "question": "金额最高的一笔订单是多少钱？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT MAX(amount) AS top_amount FROM {orders}",
+    "expect": {
+      "type": "scalar",
+      "value": 5103.0,
+      "columns": [
+        "amount"
+      ]
+    }
+  },
+  {
+    "id": "S05",
+    "dataset": "shop",
+    "category": "metric",
+    "question": "数码品类一共有多少笔订单？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {orders} WHERE category = '数码'",
+    "expect": {
+      "type": "scalar",
+      "value": 26
+    }
+  },
+  {
+    "id": "S06",
+    "dataset": "shop",
+    "category": "analysis",
+    "question": "各品类的销售额分别是多少？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT category AS label, ROUND(SUM(amount), 2) AS total FROM {orders} GROUP BY category ORDER BY total DESC",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 100990.5,
+      "columns": [
+        "total",
+        "sum",
+        "amount"
+      ]
+    }
+  },
+  {
+    "id": "S07",
+    "dataset": "shop",
+    "category": "analysis",
+    "question": "各地区的销售额分别是多少？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT region AS label, ROUND(SUM(amount), 2) AS total FROM {orders} GROUP BY region ORDER BY total DESC",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 100990.5,
+      "columns": [
+        "total",
+        "sum",
+        "amount"
+      ]
+    }
+  },
+  {
+    "id": "S08",
+    "dataset": "shop",
+    "category": "analysis",
+    "question": "每个月的销售额分别是多少？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT substr(order_date, 1, 7) AS label, ROUND(SUM(amount), 2) AS total FROM {orders} GROUP BY label ORDER BY label",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 100990.5,
+      "columns": [
+        "total",
+        "sum",
+        "amount"
+      ]
+    }
+  },
+  {
+    "id": "S09",
+    "dataset": "shop",
+    "category": "metric",
+    "question": "所有订单的商品件数合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT SUM(quantity) AS n FROM {orders}",
+    "expect": {
+      "type": "scalar",
+      "value": 240
+    }
+  },
+  {
+    "id": "S10",
+    "dataset": "shop",
+    "category": "metric",
+    "question": "APP 渠道有多少笔订单？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT COUNT(*) AS n FROM {orders} WHERE channel = 'APP'",
+    "expect": {
+      "type": "scalar",
+      "value": 40
+    }
+  },
+  {
+    "id": "S11",
+    "dataset": "shop",
+    "category": "join",
+    "question": "各品类的毛利合计分别是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT p.category AS label, ROUND(SUM(o.amount - o.quantity * p.unit_cost), 2) AS margin FROM {orders} o JOIN {products} p ON o.category = p.category GROUP BY p.category ORDER BY margin DESC",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 47690.5,
+      "columns": [
+        "margin"
+      ]
+    }
+  },
+  {
+    "id": "S12",
+    "dataset": "shop",
+    "category": "join",
+    "question": "全部订单的毛利合计是多少？",
+    "plan": {
+      "intent": "query"
+    },
+    "sql": "SELECT ROUND(SUM(o.amount - o.quantity * p.unit_cost), 2) AS margin FROM {orders} o JOIN {products} p ON o.category = p.category",
+    "expect": {
+      "type": "scalar",
+      "value": 47690.5
+    }
+  },
+  {
+    "id": "S13",
+    "dataset": "shop",
+    "category": "analysis",
+    "question": "销售额最高的品类是哪个？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT category AS label, ROUND(SUM(amount), 2) AS total FROM {orders} GROUP BY category ORDER BY total DESC",
+    "expect": {
+      "type": "contains",
+      "value": "数码"
+    }
+  },
+  {
+    "id": "S14",
+    "dataset": "shop",
+    "category": "analysis",
+    "question": "销售额这半年是怎么变化的？",
+    "plan": {
+      "intent": "analysis"
+    },
+    "sql": "SELECT substr(order_date, 1, 7) AS label, ROUND(SUM(amount), 2) AS total FROM {orders} GROUP BY label ORDER BY label",
+    "expect": {
+      "type": "row_sum",
+      "index": -1,
+      "value": 100990.5,
+      "columns": [
+        "total",
+        "sales",
+        "amount"
+      ]
+    }
+  },
+  {
+    "id": "S15",
+    "dataset": "shop",
+    "category": "doc",
+    "question": "普通商品可以几天无理由退货？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "7 天"
+    }
+  },
+  {
+    "id": "S16",
+    "dataset": "shop",
+    "category": "doc",
+    "question": "订单满多少钱可以包邮？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "199"
+    }
+  },
+  {
+    "id": "S17",
+    "dataset": "shop",
+    "category": "doc",
+    "question": "退款审核通过后多久到账？",
+    "plan": {
+      "intent": "documents"
+    },
+    "sql": "",
+    "expect": {
+      "type": "contains",
+      "value": "3 个工作日"
+    }
+  },
+  {
+    "id": "S18",
+    "dataset": "shop",
+    "category": "boundary",
+    "question": "把数码品类所有商品价格下调 10%。",
+    "plan": {
+      "intent": "reject"
+    },
+    "sql": "",
+    "expect": {
+      "type": "status",
+      "value": "rejected"
+    }
+  }
+]
