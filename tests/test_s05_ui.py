@@ -55,8 +55,9 @@ def test_upload_build_ask_and_read_evidence(monkeypatch, tmp_path):
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     assert not app.exception
 
-    app.file_uploader(key="universal_tables").set_value([("orders.csv", ORDERS, "text/csv")]).run()
-    app.file_uploader(key="universal_docs").set_value([("policy.md", POLICY, "text/markdown")]).run()
+    app.file_uploader(key="universal_files").set_value(
+        [("orders.csv", ORDERS, "text/csv"), ("policy.md", POLICY, "text/markdown")]
+    ).run()
     app.button(key="build_universal").click().run()
     assert not app.exception
 
@@ -92,8 +93,9 @@ def test_document_question_returns_citations_without_sql(monkeypatch, tmp_path):
     monkeypatch.setattr("bi_agent.universal_ui.DeepSeekModel", DocStub)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
-    app.file_uploader(key="universal_tables").set_value([("orders.csv", ORDERS, "text/csv")]).run()
-    app.file_uploader(key="universal_docs").set_value([("policy.md", POLICY, "text/markdown")]).run()
+    app.file_uploader(key="universal_files").set_value(
+        [("orders.csv", ORDERS, "text/csv"), ("policy.md", POLICY, "text/markdown")]
+    ).run()
     app.button(key="build_universal").click().run()
     app.text_area(key="universal_question").set_value("可以几天无理由退货？")
     app.button(key="ask_universal").click()
@@ -108,7 +110,7 @@ def test_workspace_can_be_deleted(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
-    app.file_uploader(key="universal_tables").set_value([("orders.csv", ORDERS, "text/csv")]).run()
+    app.file_uploader(key="universal_files").set_value([("orders.csv", ORDERS, "text/csv")]).run()
     app.button(key="build_universal").click().run()
     assert (tmp_path / "workspaces").iterdir()
 
@@ -123,7 +125,7 @@ def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
 
-    app.file_uploader(key="universal_tables").set_value(
+    app.file_uploader(key="universal_files").set_value(
         [
             ("orders.csv", ORDERS, "text/csv"),
             ("customers.csv", "customer_id,region\nC1,华东\nC2,华南\n".encode(), "text/csv"),
@@ -142,6 +144,7 @@ def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
+    app.radio(key="universal_upload_mode").set_value("选择整个文件夹").run()
 
     folder = app.file_uploader(key="universal_folder")
     assert folder.accept_directory
@@ -159,6 +162,28 @@ def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
     assert "2 张表" in captions
     assert "资料/预算/成本.csv" in captions
     assert "制度/报销.md" in captions
+
+
+def test_workspace_uses_the_typed_name_and_can_be_renamed(monkeypatch, tmp_path):
+    _prepare(monkeypatch, tmp_path)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
+    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
+    app.file_uploader(key="universal_files").set_value([("orders.csv", ORDERS, "text/csv")]).run()
+    app.text_input(key="universal_new_name").set_value("华东销售数据").run()
+    app.button(key="build_universal").click().run()
+
+    assert not app.exception
+    captions = " ".join(item.value for item in app.caption)
+    assert "华东销售数据" in captions
+    # The internal id stays path-safe, so it is shown separately.
+    workspace_id = app.selectbox(key="universal_active").value
+    assert workspace_id != "华东销售数据"
+
+    app.text_input(key=f"rename_{workspace_id}").set_value("2024 年销售").run()
+    app.button(key="save_workspace_name").click().run()
+    assert not app.exception
+    captions = " ".join(item.value for item in app.caption)
+    assert "2024 年销售" in captions
 
 
 def test_first_visit_explains_how_to_start(monkeypatch, tmp_path):

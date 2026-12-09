@@ -43,6 +43,12 @@ class WorkspaceSummary:
     embedding_dimensions: int = 0
     index_status: str = ""
     index_chunks: dict = field(default_factory=dict)
+    display_name: str = ""
+
+    @property
+    def name(self) -> str:
+        """User-facing name. Falls back to the id for older workspaces."""
+        return self.display_name or self.workspace_id
 
     def describe(self) -> str:
         parts = [f"{self.table_count} 张表", f"{self.row_total:,} 行"]
@@ -123,6 +129,7 @@ def summarise_workspace(workspace_dir: Path, workspace_id: str) -> WorkspaceSumm
         embedding_dimensions=int(meta.get("embedding_dimensions", 0) or 0),
         index_status=str(meta.get("index_status", "")),
         index_chunks=meta.get("index_chunks", {}) or {},
+        display_name=str(meta.get("display_name", "") or ""),
     )
 
 
@@ -140,6 +147,29 @@ def list_workspaces(workspace_dir: Path) -> list[WorkspaceSummary]:
     return summaries
 
 
+def _clean_name(value: str | None) -> str:
+    return " ".join(str(value or "").split())[:60]
+
+
+def _default_name(sources, workspace_id: str) -> str:
+    if not sources:
+        return workspace_id
+    stem = Path(sources[0].name.split(" / ")[0]).stem
+    return _clean_name(stem) or workspace_id
+
+
+def rename_workspace(workspace_dir: Path, workspace_id: str, display_name: str) -> bool:
+    """Rename what the user sees. The directory and ids stay untouched."""
+    db_path = workspace_db(workspace_dir, workspace_id)
+    if not db_path.is_file():
+        return False
+    name = _clean_name(display_name)
+    if not name:
+        return False
+    _write_meta(db_path, {"display_name": name})
+    return True
+
+
 def _enforce_quota(workspace_dir: Path, workspace_id: str) -> None:
     existing = {summary.workspace_id for summary in list_workspaces(workspace_dir)}
     if workspace_id in existing:
@@ -153,15 +183,21 @@ def create_workspace(
     config,
     *,
     workspace_id: str | None = None,
+    display_name: str | None = None,
     index: bool = True,
 ) -> WorkspaceBuild:
-    """Build a workspace from uploaded bytes. Rebuilds are atomic."""
+    """Build a workspace from uploaded bytes. Rebuilds are atomic.
+
+    ``workspace_id`` stays path-safe; ``display_name`` is what the user sees and
+    may rename later, so it can be Chinese or contain spaces.
+    """
     workspace_dir = Path(config.workspace_dir)
     provided = normalise_sources(sources)
     if workspace_id is None:
         workspace_id = _new_id(provided, workspace_dir)
     elif not is_valid_workspace_id(workspace_id):
         raise SourceError("工作区编号只能包含字母、数字、下划线和连字符。")
+    name = _clean_name(display_name) or _default_name(provided, workspace_id)
     _enforce_quota(workspace_dir, workspace_id)
 
     root = workspace_root(workspace_dir, workspace_id)
@@ -201,6 +237,7 @@ def create_workspace(
         workspace_db(workspace_dir, workspace_id),
         {
             "workspace_id": workspace_id,
+            "display_name": name,
             "created_at": created_at,
             "sources": [source.name for source in provided],
             "table_count": len(result.tables),
@@ -225,6 +262,7 @@ def create_workspace(
         embedding_dimensions=embedder.dimensions,
         index_status=index_status,
         index_chunks=chunks,
+        display_name=name,
     )
     return WorkspaceBuild(
         workspace=summary,
