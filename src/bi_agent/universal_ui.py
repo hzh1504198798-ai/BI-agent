@@ -55,11 +55,19 @@ def _render_uploader(config: Config) -> None:
         left, right = st.columns(2)
         with left:
             tables = st.file_uploader(
-                "数据表", type=TABLE_TYPES, accept_multiple_files=True, key="universal_tables"
+                "数据表（可多选）",
+                type=TABLE_TYPES,
+                accept_multiple_files=True,
+                key="universal_tables",
+                help="在文件对话框里按住 Ctrl / Shift 可以一次选中多个文件，也可以把多个文件一起拖进虚线框。",
             )
         with right:
             documents = st.file_uploader(
-                "业务文档（可选）", type=DOC_TYPES, accept_multiple_files=True, key="universal_docs"
+                "业务文档（可多选，可选）",
+                type=DOC_TYPES,
+                accept_multiple_files=True,
+                key="universal_docs",
+                help="TXT / Markdown，用于回答制度与口径问题。",
             )
         folder = st.file_uploader(
             "或一次性选择整个文件夹",
