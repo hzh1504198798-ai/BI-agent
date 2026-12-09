@@ -210,6 +210,39 @@ def test_listing_workspaces_skips_a_broken_database(hr_workspace, tmp_path):
     assert "broken-one" not in listed
 
 
+def test_advice_without_a_period_uses_the_playbook(hr_workspace):
+    """A pure advice question must not try to run SQL."""
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "advise"})
+    response = run_assistant(
+        "给我几个提高销售额的办法", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "ok"
+    assert response.intent == "advise"
+    assert "运营手册" in response.answer
+    assert "适用：" in response.answer
+    assert model.roles == ["supervisor"]
+
+
+def test_advice_with_a_period_analyses_first_then_advises(hr_workspace):
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "advise"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS total FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "针对 2018 年 1 月的月薪情况，我该怎样提升销售额",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "ok"
+    assert "804,500" in response.answer          # the data half ran
+    assert "运营手册" in response.answer          # and the advice is appended
+    assert model.roles == ["supervisor", "sql"]
+
+
 def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "query"})

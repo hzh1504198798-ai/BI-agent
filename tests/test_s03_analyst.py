@@ -113,6 +113,35 @@ def test_analyse_reports_a_single_scalar_cleanly():
     assert bundle.verification["ok"] is True
 
 
+def test_attribution_names_the_drivers_and_drags():
+    """A month-by-group result must answer "why", not just repeat the trend."""
+    frame = to_frame(
+        ("category", "month", "value"),
+        (
+            ("数码", "2017-11", 100.0), ("家居", "2017-11", 50.0),
+            ("数码", "2017-12", 80.0), ("家居", "2017-12", 70.0),
+            ("数码", "2018-01", 60.0), ("家居", "2018-01", 90.0),
+        ),
+    )
+    bundle = analyse(frame, "销售额为什么变化")
+    assert bundle.kind == "attribution"
+    assert "拉动最大" in bundle.summary and "拖累最大" in bundle.summary
+    assert "家居" in bundle.summary and "数码" in bundle.summary
+    assert bundle.chart_kind == "delta"
+    assert bundle.columns[0] == "品类"  # dimension name is translated
+    assert bundle.verification["ok"] is True
+
+
+def test_attribution_keeps_the_monthly_total_consistent_with_the_breakdown():
+    frame = to_frame(
+        ("category", "month", "value"),
+        (("A", "2024-01", 10.0), ("B", "2024-01", 20.0), ("A", "2024-02", 30.0), ("B", "2024-02", 10.0)),
+    )
+    bundle = analyse(frame, "为什么变化")
+    assert "累计 70" in bundle.summary  # 30 + 40, one query so totals reconcile
+    assert "变化 10" in bundle.summary
+
+
 def test_analyse_handles_an_empty_result():
     bundle = analyse(to_frame(("a", "b"), ()), "空结果")
     assert bundle.kind == "table"

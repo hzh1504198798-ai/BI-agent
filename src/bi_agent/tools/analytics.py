@@ -34,7 +34,7 @@ MEASURE_HINTS = ("amount", "total", "sum", "sales", "revenue", "cost", "budget",
 class AnalysisBundle:
     """Everything the analyst produces before charting."""
 
-    kind: str                                  # trend | contribution | table
+    kind: str                                  # trend | attribution | contribution | table
     summary: str
     columns: tuple[str, ...] = ()
     rows: tuple[tuple, ...] = ()
@@ -44,6 +44,7 @@ class AnalysisBundle:
     chart_labels: tuple[str, ...] = ()
     chart_values: tuple[float, ...] = ()
     chart_title: str = ""
+    measure: str = ""
 
 
 # ---------------------------------------------------------------- formatting
@@ -111,14 +112,14 @@ def time_column(frame: pd.DataFrame) -> str | None:
     return None
 
 
-def dimension_column(frame: pd.DataFrame, value_col: str | None) -> str | None:
+def dimension_column(frame: pd.DataFrame, value_col: str | None, max_unique: int = 60) -> str | None:
     best = None
     for column in frame.columns:
         if column == value_col or pd.api.types.is_numeric_dtype(frame[column]):
             continue
         values = frame[column].dropna().astype(str)
         unique = values.unique()
-        if 2 <= len(unique) <= 60 and len(unique) <= len(values):
+        if 2 <= len(unique) <= max_unique and len(unique) <= len(values):
             if best is None or len(unique) < len(frame[best].dropna().unique()):
                 best = column
     return best
@@ -214,6 +215,49 @@ def verify_numbers(summary: str, allowed_values) -> dict:
 # ------------------------------------------------------------------ analyse
 
 
+MEASURE_LABELS = {
+    "sales": "销售额", "sales_amount": "销售额", "revenue": "销售额", "gmv": "销售额",
+    "amount": "金额", "total_amount": "金额", "total_sales": "销售额", "price": "价格",
+    "orders": "订单数", "order_count": "订单数", "count": "数量", "n": "数量",
+    "quantity": "件数", "qty": "件数", "aov": "客单价", "avg_amount": "平均金额",
+    "cost": "成本", "margin": "毛利", "profit": "利润", "budget": "预算",
+    "payment": "支付金额", "payments": "支付金额", "total": "合计",
+}
+
+
+def measure_label(value_col: str) -> str:
+    """Turn a model-chosen SQL alias into something a Chinese report can show."""
+    key = str(value_col).casefold().strip()
+    if key in MEASURE_LABELS:
+        return MEASURE_LABELS[key]
+    for prefix in ("total_", "sum_", "avg_", "mean_", "max_", "min_"):
+        if key.startswith(prefix):
+            rest = key[len(prefix):]
+            if rest in MEASURE_LABELS:
+                return MEASURE_LABELS[rest]
+    if not any("\u4e00" <= character <= "\u9fff" for character in key):
+        return "数值"
+    return str(value_col)
+
+
+DIMENSION_LABELS = {
+    "category": "品类", "product_category_name": "品类", "product_category": "品类",
+    "state": "州", "customer_state": "州", "region": "地区", "province": "省份",
+    "city": "城市", "channel": "渠道", "department_name": "部门", "department": "部门",
+    "month": "月份", "status": "状态", "payment_type": "支付方式", "seller_id": "卖家",
+}
+
+
+def dimension_label(name: str) -> str:
+    """Name a grouping column without leaking the raw English alias to a chart."""
+    key = str(name).casefold().strip()
+    if key in DIMENSION_LABELS:
+        return DIMENSION_LABELS[key]
+    if not any("\u4e00" <= character <= "\u9fff" for character in key):
+        return "分组"
+    return str(name)
+
+
 def _period_label(question: str) -> str:
     if "同比" in question:
         return "同比"
@@ -240,6 +284,12 @@ def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
         )
 
     if time_col is not None and len(frame) >= 2:
+        # Exclude the time column from the dimension search: "fewest distinct
+        # values" would otherwise pick the month itself and hide the breakdown.
+        dimension = dimension_column(frame.drop(columns=[time_col]), value_col, max_unique=200)
+        periods = frame[time_col].dropna().astype(str).nunique()
+        if dimension is not None and periods >= 2 and len(frame) > periods:
+            return _attribution_bundle(frame, dimension, time_col, value_col, question)
         return _trend_bundle(frame, time_col, value_col, question)
 
     dimension = dimension_column(frame, value_col)
@@ -304,7 +354,91 @@ def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: 
         chart_kind="line",
         chart_labels=tuple(point["label"] for point in points),
         chart_values=tuple(point["value"] for point in points),
-        chart_title=f"{value_col} 趋势",
+        chart_title=f"{measure_label(value_col)}趋势",
+        measure=measure_label(value_col),
+    )
+
+
+def _attribution_bundle(
+    frame: pd.DataFrame, dimension: str, time_col: str, value_col: str, question: str
+) -> AnalysisBundle:
+    """Answer "why did it move": compare the first and last period per group."""
+    wide = (
+        frame.pivot_table(
+            index=time_col, columns=dimension, values=value_col, aggfunc="sum", fill_value=0.0
+        )
+        .sort_index()
+    )
+    months = [str(index) for index in wide.index]
+    if len(months) < 2 or wide.shape[1] == 0:
+        return _trend_bundle(frame, time_col, value_col, question)
+
+    first_month, last_month = months[0], months[-1]
+    previous = {str(key): float(value) for key, value in wide.iloc[0].items()}
+    current = {str(key): float(value) for key, value in wide.iloc[-1].items()}
+    contributions = compare_contributions(previous, current)
+    monthly = [float(value) for value in wide.sum(axis=1).values]
+    cumulative = sum(monthly)
+    total_previous = monthly[0]
+    total_current = monthly[-1]
+    total_change = total_current - total_previous
+    percent = (total_change / total_previous * 100) if total_previous else None
+    peak = max(range(len(monthly)), key=lambda index: monthly[index])
+    trough = min(range(len(monthly)), key=lambda index: monthly[index])
+    measure = measure_label(value_col)
+    group = dimension_label(dimension)
+    prefix = "" if measure == "数值" else measure
+
+    drag = next((row for row in contributions if row["delta"] < 0), None)
+    driver = next((row for row in reversed(contributions) if row["delta"] > 0), None)
+
+    lines = [
+        # One query, so the trend and the breakdown always reconcile.
+        f"覆盖 {first_month} 至 {last_month} 共 {len(months)} 个周期，{prefix}累计 {fmt(cumulative)}。",
+        f"最高为 {months[peak]}（{fmt(monthly[peak])}），最低为 {months[trough]}（{fmt(monthly[trough])}）。",
+        f"{first_month} 到 {last_month} 变化 {fmt(total_change)}（{fmt_percent(percent)}）。",
+    ]
+    if driver:
+        lines.append(f"拉动最大的是{group} {driver['label']}（{fmt(driver['delta'])}）。")
+    if drag:
+        lines.append(f"拖累最大的是{group} {drag['label']}（{fmt(drag['delta'])}）。")
+    if driver is None and drag is None:
+        lines.append("各分组在首末两期没有变化。")
+
+    ranked = sorted(contributions, key=lambda row: -abs(row["delta"]))[:MAX_CHART_POINTS]
+    rows = tuple(
+        (
+            row["label"],
+            fmt(row["previous"]),
+            fmt(row["current"]),
+            fmt(row["delta"]),
+            f"{row['share'] * 100:.2f}%" if row["share"] is not None else "不可计算",
+        )
+        for row in sorted(contributions, key=lambda item: item["delta"])
+    )
+    allowed = [cumulative, fmt(total_change), total_change, percent, len(months), monthly[peak], monthly[trough]]
+    allowed += monthly
+    allowed += [row["delta"] for row in contributions]
+    allowed += [row["previous"] for row in contributions]
+    allowed += [row["current"] for row in contributions]
+    summary = "\n\n".join(lines)
+    return AnalysisBundle(
+        "attribution",
+        summary,
+        columns=(group, f"{first_month}", f"{last_month}", "变动", "贡献占比"),
+        rows=rows,
+        metrics={
+            "累计": fmt(cumulative),
+            "首末变化": fmt_percent(percent),
+            "主要拉动": f"{driver['label']} {fmt(driver['delta'])}" if driver else "无",
+            "主要拖累": f"{drag['label']} {fmt(drag['delta'])}" if drag else "无",
+        },
+        verification=verify_numbers(summary, [value for value in allowed if value is not None]),
+        chart_kind="delta",
+        chart_labels=tuple(str(row["label"]) for row in ranked),
+        chart_values=tuple(float(row["delta"]) for row in ranked),
+        chart_title=f"各{group}对变化的贡献" if measure == "数值" else f"各{group}对{measure}变化的贡献",
+        measure=measure,
     )
 
 
@@ -338,14 +472,15 @@ def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) ->
     return AnalysisBundle(
         "contribution",
         summary,
-        columns=(dimension, "合计", "占比"),
+        columns=(dimension_label(dimension), "合计", "占比"),
         rows=rows,
         metrics={"合计": fmt(total), "组数": f"{len(totals):,}", "最高": f"{top_label} · {fmt(top_value)}"},
         verification=verify_numbers(summary, [value for value in allowed if value is not None]),
         chart_kind="bar",
         chart_labels=tuple(str(label) for label in shown.index),
         chart_values=tuple(float(value) for value in shown.values),
-        chart_title=f"{dimension} 对比",
+        chart_title=f"各{dimension_label(dimension)}{measure_label(value_col)}对比",
+        measure=measure_label(value_col),
     )
 
 

@@ -240,7 +240,7 @@ class QueryResult:
 class AnalysisResult:
     """Outcome of the analyst subgraph, including number verification."""
 
-    kind: str                                   # trend | comparison | contribution | custom | table
+    kind: str                                   # trend | attribution | contribution | custom | table
     summary: str
     columns: tuple[str, ...] = ()
     rows: tuple[tuple, ...] = ()
@@ -248,6 +248,7 @@ class AnalysisResult:
     verification: dict[str, bool] = field(default_factory=dict)
     chart_spec: dict | None = None
     route: str = "deterministic"                # deterministic | sandbox
+    measure: str = ""
 
 
 class GlobalState(TypedDict, total=False):

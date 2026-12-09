@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
+from bi_agent.advice import retrieve_sales_advice
 from bi_agent.agents.analyst_agent import AnalystResult, run_analyst
 from bi_agent.agents.sql_agent import SqlAgentResult, run_sql_agent
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
@@ -33,6 +34,9 @@ DOC_HINTS = re.compile(r"政策|制度|规则|流程|标准|口径|定义|条款
 CHANGE_HINTS = re.compile(
     r"环比|同比|变化|趋势|贡献|排名|对比|各月|逐月|为什么|原因|归因|驱动|拖累|拉动|下降|上升|上涨|下跌|波动"
 )
+ADVICE_HINTS = re.compile(r"提升|提高|增长|改善|优化|怎么办|如何增加|建议|措施|办法|方案|策略|怎么做")
+ATTRIBUTION_HINTS = re.compile(r"为什么|为何|原因|归因|驱动|拖累|拉动|怎么造成|什么导致")
+DATA_CONTEXT = re.compile(r"趋势|变化|环比|同比|各月|逐月|按|分别")
 
 
 class Model(Protocol):
@@ -40,7 +44,7 @@ class Model(Protocol):
 
 
 class SupervisorPlan(BaseModel):
-    intent: Literal["documents", "query", "analysis", "clarify", "reject"]
+    intent: Literal["documents", "query", "analysis", "advise", "clarify", "reject"]
     question: str = Field(default="", max_length=500)
     clarify: str = Field(default="", max_length=300)
     rationale: str = Field(default="", max_length=300)
@@ -57,8 +61,11 @@ class SupervisorState(TypedDict, total=False):
     plan: SupervisorPlan
     intent: str
     detail: bool
+    attribution: bool
     sql_result: SqlAgentResult
     analyst_result: AnalystResult
+    attribution_result: AnalystResult
+    trend_summary: str
     doc_answer: str
     citations: list[str]
     rag: RagContext
@@ -114,6 +121,8 @@ def build_classify_prompt(
         "- query: one fact or one grouped breakdown that a single SELECT answers (counts, sums, averages, rankings).\n"
         "- analysis: comparisons over time, period-over-period change, contribution analysis, or a statistic "
         "that plain aggregation does not cover (standard deviation, percentiles, correlation).\n"
+        "- advise: asks for ideas, actions or recommendations to improve sales or operations. When the question "
+        "also names a period or a trend, the data part is analysed first and the recommendation is appended.\n"
         "- Rewrite a follow-up into a standalone question in `question`; otherwise repeat the question.\n"
         f"Dataset: {workspace.describe()}（表 {', '.join(tables) or '无'}；文档 {', '.join(documents) or '无'}）\n"
         f"{recent}"
@@ -125,6 +134,8 @@ def heuristic_plan(question: str) -> SupervisorPlan:
     """Offline fallback so the assistant still answers without a model."""
     if WRITE_HINTS.search(question):
         return SupervisorPlan(intent="reject", rationale="写操作关键词")
+    if ADVICE_HINTS.search(question):
+        return SupervisorPlan(intent="advise", rationale="建议类关键词")
     if OPEN_HINTS.search(question):
         return SupervisorPlan(intent="analysis", rationale="开放统计关键词")
     if CHANGE_HINTS.search(question):
@@ -134,6 +145,27 @@ def heuristic_plan(question: str) -> SupervisorPlan:
     if re.search(r"多少|几|合计|总计|平均|最高|最低|前三|前五|列出|分别", question):
         return SupervisorPlan(intent="query", rationale="查数类关键词")
     return SupervisorPlan(intent="clarify", question=question, clarify="请说明要看哪个指标和范围。")
+
+
+def needs_attribution(question: str) -> bool:
+    return bool(ATTRIBUTION_HINTS.search(question))
+
+
+def needs_data(question: str) -> bool:
+    """An advice request still wants the numbers when it names a period or trend."""
+    return bool(_question_period(question) or DATA_CONTEXT.search(question))
+
+
+def analysis_part(question: str) -> str:
+    """Strip the advice clause so the data half is asked as a plain question."""
+    kept = []
+    for part in re.split(r"[，,；;。]", question):
+        if not part.strip():
+            continue
+        if ADVICE_HINTS.search(part):
+            break
+        kept.append(part.strip())
+    return "，".join(kept) or question
 
 
 def parse_plan(payload: dict) -> SupervisorPlan:
@@ -222,6 +254,22 @@ def _error_text(sql: SqlAgentResult | None) -> str:
     return f"查询未完成：{sql.error_message[:120]}"
 
 
+def _advice_answer(question: str) -> tuple[str, str]:
+    """Compose playbook cards into an actionable answer.
+
+    The cards are retrieved locally from the bundled operations playbook; no model
+    is allowed to invent the steps, so the answer cannot drift into fiction.
+    """
+    cards = retrieve_sales_advice(question)
+    if not cards:
+        return "", "clarify"
+    blocks = ["以下是运营手册中的可试行方案，效果需要用你自己的数据验证："]
+    for index, card in enumerate(cards, 1):
+        steps = "；".join(card.steps)
+        blocks.append(f"**{index}. {card.title}**\n适用：{card.use_when}\n步骤：{steps}\n验证：{card.measure}")
+    return "\n\n".join(blocks), "ok"
+
+
 def build_supervisor_graph(
     model: Model | None,
     *,
@@ -237,6 +285,7 @@ def build_supervisor_graph(
 
     def classify_node(state: SupervisorState) -> dict:
         started = time.monotonic()
+        original = state["question"]
         plan: SupervisorPlan | None = None
         prompt = build_classify_prompt(
             state["question"], workspace, tables, documents, list(state.get("history") or [])
@@ -261,7 +310,9 @@ def build_supervisor_graph(
             "plan": plan,
             "intent": plan.intent,
             "question": rewrite[:500],
-            "detail": bool(OPEN_HINTS.search(rewrite)),
+            # Judge these on the original wording: the rewrite may drop "why".
+            "detail": bool(OPEN_HINTS.search(original)),
+            "attribution": needs_attribution(original) or needs_attribution(rewrite),
         }
 
     def documents_node(state: SupervisorState) -> dict:
@@ -284,8 +335,12 @@ def build_supervisor_graph(
         }
 
     def sql_node(state: SupervisorState) -> dict:
+        sql_question = state["question"]
+        if state.get("intent") == "advise":
+            # Ask only the data half: "why/还怎样提升" belongs to the advice step.
+            sql_question = analysis_part(sql_question)
         result = run_sql_agent(
-            state["question"],
+            sql_question,
             model=model,
             workspace_id=state["workspace_id"],
             workspace_dir=Path(workspace_dir),
@@ -295,6 +350,7 @@ def build_supervisor_graph(
             trace_path=trace_path,
             trace_id=state.get("trace_id", ""),
             detail=bool(state.get("detail")),
+            attribution=bool(state.get("attribution")),
         )
         notes = list(state.get("notes") or [])
         if result.rag is not None and result.rag.note:
@@ -315,6 +371,51 @@ def build_supervisor_graph(
         notes = list(state.get("notes") or []) + list(analysis.notes)
         return {"analyst_result": analysis, "notes": notes}
 
+    def attribute_node(state: SupervisorState) -> dict:
+        """Second query: which groups drove the change.
+
+        Asking the model to over-ride its own aggregation through a prompt rule did
+        not hold; a natural grouped question does. This node is skipped silently
+        when the data has no usable dimension.
+        """
+        analysis = (state.get("analyst_result") or AnalystResult("error", None, "deterministic")).analysis
+        if analysis is None or analysis.kind != "trend" or len(analysis.rows) < 2:
+            return {}
+        start = str(analysis.rows[0][0])
+        end = str(analysis.rows[-1][0])
+        measure = analysis.measure or "销售额"
+        sub_question = f"{start} 到 {end} 期间，按品类和月份分别统计{measure}合计"
+        result = run_sql_agent(
+            sub_question,
+            model=model,
+            workspace_id=state["workspace_id"],
+            workspace_dir=Path(workspace_dir),
+            db_path=Path(state["db_path"]),
+            embedder=embedder,
+            embedder_status=embedder_status,
+            trace_path=trace_path,
+            trace_id=state.get("trace_id", ""),
+            attribution=True,
+        )
+        if result.status != "ok" or result.result is None:
+            record_event(trace_path, state.get("trace_id", ""), "supervisor_attribute", status=result.status)
+            return {}
+        attributed = run_analyst(
+            sub_question,
+            result=result.result,
+            model=model,
+            trace_path=trace_path,
+            trace_id=state.get("trace_id", ""),
+        )
+        if attributed.analysis is None or attributed.analysis.kind != "attribution":
+            record_event(trace_path, state.get("trace_id", ""), "supervisor_attribute", status="no_dimension")
+            return {}
+        record_event(
+            trace_path, state.get("trace_id", ""), "supervisor_attribute",
+            status="ok", groups=len(attributed.analysis.rows),
+        )
+        return {"attribution_result": attributed, "trend_summary": analysis.summary}
+
     def synthesize_node(state: SupervisorState) -> dict:
         intent = state.get("intent", "query")
         plan = state.get("plan")
@@ -332,12 +433,22 @@ def build_supervisor_graph(
         elif intent == "documents":
             answer = state.get("doc_answer") or "没有找到相关资料。"
             status = "ok"
+        elif intent == "advise":
+            advice_text, status = _advice_answer(state.get("question", ""))
+            if analysis is not None and sql_result is not None and sql_result.status == "ok":
+                answer = f"{analysis.summary}\n\n{advice_text}" if advice_text else analysis.summary
+            else:
+                answer = advice_text or "现有运营手册以电商销售为主，暂时没有匹配的建议。"
         elif sql_result is None or sql_result.status != "ok" or analysis is None:
             answer = _error_text(sql_result)
             status = "error" if (sql_result is None or sql_result.status == "error") else "clarify"
         else:
+            attributed = (state.get("attribution_result") or AnalystResult("error", None, "deterministic")).analysis
             answer = analysis.summary
-            if len(analysis.rows) == 1 and analysis.metrics.get("结果"):
+            if attributed is not None:
+                # Trend first, then which groups drove it: that is the "why" answer.
+                answer = f"{state.get('trend_summary') or analysis.summary}\n\n{attributed.summary}"
+            elif len(analysis.rows) == 1 and analysis.metrics.get("结果"):
                 # A single scalar deserves a sentence, not a field dump: name the
                 # period the user asked about and never print the SQL alias.
                 # A row that carries a label ("2024-06") keeps its own summary,
@@ -351,7 +462,7 @@ def build_supervisor_graph(
                         answer = f"{period}的汇总结果为 **{value}**。"
                     else:
                         answer = f"汇总结果为 **{value}**。"
-            facts = _facts_line(analysis)
+            facts = "" if (state.get("attribution_result") is not None) else _facts_line(analysis)
             if facts:
                 answer = f"{answer}\n\n{facts}"
             status = "ok"
@@ -368,6 +479,8 @@ def build_supervisor_graph(
             return "documents"
         if intent in {"clarify", "reject"}:
             return "synthesize"
+        if intent == "advise":
+            return "sql" if needs_data(state.get("question", "")) else "synthesize"
         return "sql"
 
     def route_after_sql(state: SupervisorState) -> str:
@@ -376,17 +489,24 @@ def build_supervisor_graph(
             return "analyst"
         return "synthesize"
 
+    def route_after_analyst(state: SupervisorState) -> str:
+        if state.get("attribution") and state.get("analyst_result") is not None:
+            return "attribute"
+        return "synthesize"
+
     graph = StateGraph(SupervisorState)
     graph.add_node("classify", classify_node)
     graph.add_node("documents", documents_node)
     graph.add_node("sql", sql_node)
     graph.add_node("analyst", analyst_node)
+    graph.add_node("attribute", attribute_node)
     graph.add_node("synthesize", synthesize_node)
     graph.add_edge(START, "classify")
     graph.add_conditional_edges("classify", route_classify, ["documents", "sql", "synthesize"])
     graph.add_conditional_edges("sql", route_after_sql, ["analyst", "synthesize"])
+    graph.add_conditional_edges("analyst", route_after_analyst, ["attribute", "synthesize"])
+    graph.add_edge("attribute", "synthesize")
     graph.add_edge("documents", "synthesize")
-    graph.add_edge("analyst", "synthesize")
     graph.add_edge("synthesize", END)
     return graph.compile()
 
@@ -453,6 +573,12 @@ def run_assistant(
 
     sql_result: SqlAgentResult | None = final.get("sql_result")
     analyst = final.get("analyst_result")
+    attributed = final.get("attribution_result")
+    primary = (
+        attributed.analysis
+        if attributed is not None and attributed.analysis is not None
+        else (analyst.analysis if analyst else None)
+    )
     response = AssistantResponse(
         status=final.get("status") or "error",
         intent=final.get("intent") or "unknown",
@@ -461,7 +587,7 @@ def run_assistant(
         trace_id=trace_id,
         sql=sql_result.sql if sql_result else "",
         rows=sql_result.result if sql_result else None,
-        analysis=analyst.analysis if analyst else None,
+        analysis=primary,
         rag=final.get("rag"),
         citations=tuple(final.get("citations") or ()),
         notes=tuple(dict.fromkeys(final.get("notes") or ())),

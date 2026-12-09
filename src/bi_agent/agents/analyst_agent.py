@@ -211,6 +211,7 @@ def _to_result(state: dict) -> AnalysisResult:
         verification=dict(bundle.verification),
         chart_spec=state.get("chart"),
         route=state.get("route", "deterministic"),
+        measure=bundle.measure,
     )
 
 
