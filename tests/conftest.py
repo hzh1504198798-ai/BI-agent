@@ -1,6 +1,13 @@
 import csv
+from pathlib import Path
 
 import pytest
+
+from bi_agent.config import Config
+from bi_agent.rag.vector_store import release_clients
+from bi_agent.workspaces import create_workspace
+
+HR_DIR = Path(__file__).resolve().parents[1] / "data" / "samples" / "hr"
 
 
 @pytest.fixture
@@ -47,3 +54,29 @@ def csv_dir(tmp_path):
             writer.writerow(columns)
             writer.writerows(rows)
     return directory
+
+@pytest.fixture
+def workspace_config(tmp_path):
+    """Offline configuration: local embeddings, isolated workspace directory."""
+    return Config(
+        db_path=tmp_path / "unused.db",
+        trace_path=tmp_path / "trace.jsonl",
+        base_url="https://example.invalid",
+        model="fake",
+        api_key="",
+        workspace_dir=tmp_path / "workspaces",
+        embedding_backend="local",
+    )
+
+
+@pytest.fixture
+def hr_workspace(workspace_config):
+    """Second-industry workspace: employees, departments, two expense sheets, policy."""
+    files = [
+        (f"hr/{path.name}", path.read_bytes())
+        for path in sorted(HR_DIR.iterdir())
+        if path.suffix in {".csv", ".xlsx", ".md"}
+    ]
+    build = create_workspace(files, workspace_config)
+    yield workspace_config, build
+    release_clients()
