@@ -5,9 +5,12 @@ provable. Every headline number the summary mentions is produced by the same
 formatter, so the verification step can match them back exactly.
 """
 
+import json
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -258,6 +261,22 @@ def dimension_label(name: str) -> str:
     return str(name)
 
 
+@lru_cache(maxsize=1)
+def value_labels() -> dict[str, str]:
+    """Display names for known category values (Portuguese and English keys)."""
+    path = Path(__file__).parent.parent / "knowledge" / "category_zh.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def translate_label(value) -> str:
+    """Map a known value to its Chinese name; unknown values pass through."""
+    text = str(value)
+    return value_labels().get(text.casefold(), text)
+
+
 def _period_label(question: str) -> str:
     if "同比" in question:
         return "同比"
@@ -377,6 +396,8 @@ def _attribution_bundle(
     previous = {str(key): float(value) for key, value in wide.iloc[0].items()}
     current = {str(key): float(value) for key, value in wide.iloc[-1].items()}
     contributions = compare_contributions(previous, current)
+    for row in contributions:
+        row["label"] = translate_label(row["label"])
     monthly = [float(value) for value in wide.sum(axis=1).values]
     cumulative = sum(monthly)
     total_previous = monthly[0]
@@ -448,6 +469,7 @@ def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) ->
         .sum()
         .sort_values(ascending=False)
     )
+    totals.index = [translate_label(label) for label in totals.index]
     total = float(totals.sum())
     shown = totals.head(MAX_CHART_POINTS)
     rows = tuple(

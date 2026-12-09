@@ -142,6 +142,27 @@ def test_attribution_keeps_the_monthly_total_consistent_with_the_breakdown():
     assert "变化 10" in bundle.summary
 
 
+def test_known_category_values_are_shown_in_chinese():
+    """Olist categories arrive in Portuguese/English; reports should read Chinese."""
+    frame = to_frame(
+        ("category", "value"),
+        (("health_beauty", 10.0), ("auto", 5.0), ("不是已知品类", 2.0)),
+    )
+    bundle = analyse(frame, "各品类销售额")
+    assert "美妆个护" in bundle.chart_labels
+    assert "汽车用品" in [row[0] for row in bundle.rows]
+    assert "不是已知品类" in bundle.chart_labels  # unknown values pass through
+
+    months = to_frame(
+        ("category", "month", "value"),
+        (("beleza_saude", "2024-01", 10.0), ("automotivo", "2024-01", 5.0),
+         ("beleza_saude", "2024-02", 4.0), ("automotivo", "2024-02", 9.0)),
+    )
+    attributed = analyse(months, "为什么变化")
+    assert attributed.kind == "attribution"
+    assert "美妆个护" in attributed.summary and "汽车用品" in attributed.summary
+
+
 def test_analyse_handles_an_empty_result():
     bundle = analyse(to_frame(("a", "b"), ()), "空结果")
     assert bundle.kind == "table"

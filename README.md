@@ -125,6 +125,8 @@ DeepSeek 没有 embedding 接口，因此向量检索依赖第三方。项目实
 - 日期统一存成 ISO 文本，金额列按实数存储并在展示层按两位小数舍入；
   逐分精确只保证在 Olist 基线（整数分入库）。
 - 追踪写入 `artifacts/traces.jsonl`，按 `trace_id` 可回查每步耗时与 Token。
+- `src/bi_agent/knowledge/category_zh.json` 把 Olist 的葡文/英文品类名映射成中文，
+  图表与结论里显示中文；其他数据集可以在同一文件里补充取值别名。
 - `.env`、`data/raw/`、`data/workspaces/`、`artifacts/` 都在忽略规则内。
 
 ## 已知限制
