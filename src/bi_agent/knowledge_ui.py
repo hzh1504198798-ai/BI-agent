@@ -11,13 +11,18 @@ def render_knowledge_workspace(config: Config) -> None:
     with source, st.container(border=True):
         st.subheader("资料导入")
         files = st.file_uploader(
-            "添加文件", type=SUPPORTED_FILES, accept_multiple_files=True, key="knowledge_files",
+            "添加文件或 ZIP", type=SUPPORTED_FILES, accept_multiple_files=True, key="knowledge_files",
             help="表格支持 CSV、TSV、XLSX。文档支持 TXT、Markdown、DOCX、文字版 PDF。ZIP 可以装入上述文件。",
         )
-        if st.button("建立知识库", disabled=not files, key="build_knowledge", type="primary"):
+        folder_files = st.file_uploader(
+            "选择本地文件夹", type=SUPPORTED_FILES, accept_multiple_files="directory", key="knowledge_folder",
+            help="会读取所选文件夹及其子文件夹中的受支持文件，保留来源的相对路径。",
+        )
+        selected_files = [*files, *folder_files]
+        if st.button("建立知识库", disabled=not selected_files, key="build_knowledge", type="primary"):
             try:
                 with st.spinner("正在读取文件"):
-                    base = load_knowledge([(file.name, file.getvalue()) for file in files])
+                    base = load_knowledge([(file.name, file.getvalue()) for file in selected_files])
             except ValueError as exc:
                 st.error(str(exc))
             else:
@@ -40,7 +45,7 @@ def render_knowledge_workspace(config: Config) -> None:
     with results, st.container(border=True):
         st.subheader("向知识库提问")
         if base is None:
-            st.info("先添加文件并建立知识库。")
+            st.info("先添加文件、ZIP 或本地文件夹，再建立知识库。")
             return
         online = st.checkbox(
             "使用 DeepSeek 理解问题和归纳原文", disabled=not config.api_key, key="knowledge_model",

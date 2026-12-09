@@ -87,7 +87,10 @@ def _inputs(files: list[tuple[str, bytes]], notices: list[str]):
     count = 0
     seen = set()
     for name, data in files:
-        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        path = PurePosixPath(name.replace("\\", "/"))
+        if path.is_absolute() or not path.parts or ".." in path.parts or ":" in path.parts[0]:
+            raise ValueError("上传文件的相对路径无效。")
+        name = path.as_posix()
         if name in seen:
             raise ValueError(f"上传文件名重复。{name}")
         seen.add(name)
