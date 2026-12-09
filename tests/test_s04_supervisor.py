@@ -243,6 +243,91 @@ def test_advice_with_a_period_analyses_first_then_advises(hr_workspace):
     assert model.roles == ["supervisor", "sql"]
 
 
+def test_auto_capture_freezes_the_measure_and_reports_it(hr_workspace):
+    """The first answer pins the definition; later answers reuse it explicitly."""
+    from bi_agent.memory import MetricMemory, load
+
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS 销售额 FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "公司销售额合计是多少", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "ok"
+    assert "口径：" in response.answer
+    stored = load(build.workspace.db_path)
+    assert stored["销售额"].expression == "SUM(monthly_salary)"
+    assert stored["销售额"].source == "auto"
+
+    # The second run receives the definition and is told to reuse it.
+    second = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS 销售额 FROM "{employees}"'},
+    )
+    run_assistant(
+        "公司销售额合计是多少", workspace=build.workspace, model=second, workspace_dir=config.workspace_dir
+    )
+    assert any("Confirmed metric definitions" in prompt for prompt in second.prompts)
+
+
+def test_a_user_definition_is_never_overwritten_by_capture(hr_workspace):
+    from bi_agent.memory import MetricMemory, load, save
+
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    save(build.workspace.db_path, MetricMemory("销售额", "SUM(人工核对过)", source="user", version=1))
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS 销售额 FROM "{employees}"'},
+    )
+    run_assistant(
+        "公司销售额合计是多少", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    stored = load(build.workspace.db_path)["销售额"]
+    assert stored.expression == "SUM(人工核对过)"
+    assert stored.source == "user"
+
+
+def test_conversation_history_reaches_the_supervisor(hr_workspace):
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "clarify", "clarify": "请补充范围。"})
+    run_assistant(
+        "那 12 月呢",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+        history=[{"question": "公司月薪合计是多少", "answer": "804,500"}],
+    )
+    assert any("公司月薪合计是多少" in prompt for prompt in model.prompts)
+
+
+def test_a_range_question_names_the_whole_range(hr_workspace):
+    """A sum over several months must not be labelled with just the first month."""
+    from bi_agent.agents.supervisor import _question_period
+
+    assert _question_period("2017年8月至2018年1月的销售额合计是多少") == "2017 年 8 月 至 2018 年 1 月"
+    assert _question_period("2017-08 到 2018-01 的合计") == "2017-08 至 2018-01"
+    assert _question_period("2018年1月的销售额") == "2018 年 1 月"
+
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS total FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "2017年8月至2018年1月的月薪合计是多少",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+    )
+    assert "2017 年 8 月 至 2018 年 1 月" in response.answer
+    assert "2017 年 8 月的汇总结果" not in response.answer
+
+
 def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "query"})

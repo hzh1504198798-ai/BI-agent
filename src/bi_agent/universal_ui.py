@@ -14,6 +14,7 @@ import streamlit as st
 
 from bi_agent.agents.supervisor import AssistantResponse, run_assistant
 from bi_agent.ingestion.sources import SourceError
+from bi_agent.memory import MetricMemory, forget as forget_metric, load as load_metrics, save as save_metric
 from bi_agent.models import Config, DeepSeekModel, ModelError
 from bi_agent.rag.embedding import prepare_embedder
 from bi_agent.telemetry import export_trace_summary
@@ -28,6 +29,7 @@ from bi_agent.workspaces import (
 
 TABLE_TYPES = ["csv", "tsv", "xlsx"]
 DOC_TYPES = ["txt", "md"]
+MAX_TURNS = 6
 
 
 def _render_create_form(config: Config) -> None:
@@ -103,6 +105,9 @@ def _render_workspace_actions(config: Config, workspace: WorkspaceSummary) -> No
         delete_workspace(config.workspace_dir, workspace.workspace_id)
         st.session_state.pop("universal_answer", None)
         st.rerun()
+
+    st.divider()
+    _render_memory_panel(workspace)
 
 
 def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> WorkspaceSummary | None:
@@ -288,6 +293,7 @@ def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
             except ModelError as exc:
                 st.warning(str(exc))
         embedder, status = prepare_embedder(config)
+        history = _conversation(workspace.workspace_id)
         with st.spinner("智能体协作中"):
             try:
                 response = run_assistant(
@@ -299,15 +305,75 @@ def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
                     embedder_status=status,
                     trace_path=config.trace_path,
                     trace_id=uuid4().hex,
+                    history=history,
                 )
             except Exception as exc:  # a vanished workspace must not blow up the page
                 st.error(f"分析未能完成：{exc}")
                 return
         st.session_state.universal_answer = response
+        history.append({"question": question, "answer": response.answer})
+        del history[:-MAX_TURNS]
+        _save_conversation(workspace.workspace_id, history)
+
+    _render_history(workspace)
 
     response = st.session_state.get("universal_answer")
     if response is not None and response.workspace_id == workspace.workspace_id:
         _render_answer(config, response)
+
+
+def _conversation(workspace_id: str) -> list[dict]:
+    """Short-term memory: the turns of this workspace, kept in the session."""
+    store = st.session_state.setdefault("universal_history", {})
+    return list(store.get(workspace_id, []))
+
+
+def _save_conversation(workspace_id: str, history: list[dict]) -> None:
+    st.session_state.setdefault("universal_history", {})[workspace_id] = history
+
+
+def _render_history(workspace: WorkspaceSummary) -> None:
+    history = _conversation(workspace.workspace_id)
+    if not history:
+        return
+    with st.expander(f"对话记忆（{len(history)} 轮，追问会用到）"):
+        for turn in history[-MAX_TURNS:]:
+            st.markdown(f"**问：**{turn['question']}")
+            st.caption(f"答：{turn['answer'][:160]}")
+        if st.button("清空对话记忆", key="clear_history"):
+            _save_conversation(workspace.workspace_id, [])
+            st.session_state.pop("universal_answer", None)
+            st.rerun()
+
+
+def _render_memory_panel(workspace: WorkspaceSummary) -> None:
+    """Long-term memory: the metric definitions frozen for this workspace."""
+    db_path = Path(workspace.db_path)
+    remembered = load_metrics(db_path)
+    st.markdown("**指标口径（记忆）**")
+    if remembered:
+        for term, metric in remembered.items():
+            origin = "人工" if metric.source == "user" else "自动"
+            st.caption(f"{term} = {metric.expression} · {origin} · v{metric.version}")
+    else:
+        st.caption("还没有记住的口径。问一次带指标的问题，之后会固定复用同一个算法。")
+    term = st.text_input("指标名", key=f"metric_term_{workspace.workspace_id}", max_chars=20)
+    expression = st.text_input(
+        "算法", key=f"metric_expr_{workspace.workspace_id}", max_chars=120,
+        placeholder="例如 SUM(price)",
+    )
+    columns = st.columns(2)
+    if columns[0].button("记住口径", key="save_metric"):
+        if not term.strip() or not expression.strip():
+            st.warning("指标名和算法都要填。")
+        else:
+            save_metric(db_path, MetricMemory(term.strip(), expression.strip(), source="user"))
+            st.toast("已记住，人工口径不会被自动覆盖")
+            st.rerun()
+    if columns[1].button("清除全部", key="clear_metrics", disabled=not remembered):
+        for existing in remembered:
+            forget_metric(db_path, existing)
+        st.rerun()
 
 
 def render_universal_workspace(config: Config) -> None:

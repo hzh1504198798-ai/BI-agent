@@ -50,6 +50,7 @@ class SqlAgentState(TypedDict, total=False):
     attempt: int
     detail: bool
     attribution: bool
+    metric_hints: dict[str, str]
     previous_sql: str
     error_code: str
     error_message: str
@@ -97,8 +98,16 @@ def build_prompt(
     error: str = "",
     detail: bool = False,
     attribution: bool = False,
+    metric_hints: dict[str, str] | None = None,
 ) -> str:
     repair = ""
+    confirmed = ""
+    if metric_hints:
+        parts = [f"{term} = {expression}" for term, expression in metric_hints.items()]
+        confirmed = (
+            "- Confirmed metric definitions for this workspace. Use them exactly and do not "
+            "substitute a different column: " + "; ".join(parts) + ".\n"
+        )
     if previous_sql:
         repair = (
             "\nThe previous attempt failed. Rewrite it.\n"
@@ -131,6 +140,7 @@ def build_prompt(
         f"- Only these tables may be referenced: {', '.join(tables) or '（无）'}.\n"
         "- Never reference tables whose name starts with \"_bi_\".\n"
         "- Dates are stored as ISO text: use substr(col, 1, 7) for a month and string comparisons for ranges.\n"
+        f"{confirmed}"
         f"{shape}"
         "- Do not invent columns, tables or values that are not in the schema.\n"
         f"{repair}"
@@ -215,6 +225,7 @@ def build_sql_subgraph(
             error=state.get("error_message", ""),
             detail=bool(state.get("detail")),
             attribution=bool(state.get("attribution")),
+            metric_hints=dict(state.get("metric_hints") or {}),
         )
         attempt = int(state.get("attempt", 0)) + 1
         try:
@@ -349,6 +360,7 @@ def run_sql_agent(
     max_attempts: int = MAX_ATTEMPTS,
     detail: bool = False,
     attribution: bool = False,
+    metric_hints: dict[str, str] | None = None,
 ) -> SqlAgentResult:
     """Run the SQL specialist once and return a clean, typed result."""
     if not question.strip():
@@ -371,6 +383,7 @@ def run_sql_agent(
         "attempt": 0,
         "detail": detail,
         "attribution": attribution,
+        "metric_hints": dict(metric_hints or {}),
         "notes": [],
     }
     final = graph.invoke(initial)

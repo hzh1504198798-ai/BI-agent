@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from bi_agent.advice import retrieve_sales_advice
 from bi_agent.agents.analyst_agent import AnalystResult, run_analyst
 from bi_agent.agents.sql_agent import SqlAgentResult, run_sql_agent
+from bi_agent.memory import MetricMemory, detect_terms, extract_measure, load, save
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
 from bi_agent.rag.retriever import retrieve_rag_context
 from bi_agent.state import AnalysisResult, QueryResult, RagContext
@@ -62,6 +63,8 @@ class SupervisorState(TypedDict, total=False):
     intent: str
     detail: bool
     attribution: bool
+    metric_hints: dict[str, str]
+    metric_notes: dict[str, str]
     sql_result: SqlAgentResult
     analyst_result: AnalystResult
     attribution_result: AnalystResult
@@ -232,8 +235,27 @@ def _facts_line(analysis: AnalysisResult | None) -> str:
 PERIOD = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月|(\d{4})-(\d{1,2})(?!\d)")
 
 
+RANGE_PATTERN = re.compile(
+    r"(\d{4}\s*年\s*\d{1,2}\s*月|\d{4}-\d{1,2})\s*(?:至|到|~|—|--|-)\s*(\d{4}\s*年\s*\d{1,2}\s*月|\d{4}-\d{1,2})"
+)
+
+
+def _normalise_period(text: str) -> str:
+    text = text.strip()
+    year_month = re.match(r"(\d{4})\s*年\s*(\d{1,2})\s*月", text)
+    if year_month:
+        return f"{year_month.group(1)} 年 {int(year_month.group(2))} 月"
+    dashed = re.match(r"(\d{4})-(\d{1,2})", text)
+    if dashed:
+        return f"{dashed.group(1)}-{int(dashed.group(2)):02d}"
+    return text
+
+
 def _question_period(question: str) -> str:
     """Echo the period the user asked about, so the answer names it explicitly."""
+    span = RANGE_PATTERN.search(question)
+    if span:
+        return f"{_normalise_period(span.group(1))} 至 {_normalise_period(span.group(2))}"
     match = PERIOD.search(question)
     if not match:
         return ""
@@ -252,6 +274,14 @@ def _error_text(sql: SqlAgentResult | None) -> str:
     if sql.error_code in {"fixable_schema", "fixable_syntax"}:
         return f"生成的查询未能通过校验：{sql.error_message[:120]}"
     return f"查询未完成：{sql.error_message[:120]}"
+
+
+def _metric_line(notes: dict[str, str]) -> str:
+    """State the definition behind every number, so the answer can be audited."""
+    if not notes:
+        return ""
+    parts = [f"{term} = {expression}" for term, expression in notes.items()]
+    return "口径：" + "；".join(parts)
 
 
 def _advice_answer(question: str) -> tuple[str, str]:
@@ -339,6 +369,15 @@ def build_supervisor_graph(
         if state.get("intent") == "advise":
             # Ask only the data half: "why/还怎样提升" belongs to the advice step.
             sql_question = analysis_part(sql_question)
+        db_path = Path(state["db_path"])
+        terms = detect_terms(sql_question)
+        remembered = load(db_path)
+        hints = {term: remembered[term].expression for term in terms if term in remembered}
+        if hints:
+            record_event(
+                trace_path, state.get("trace_id", ""), "supervisor_memory",
+                status="hit", terms=sorted(hints),
+            )
         result = run_sql_agent(
             sql_question,
             model=model,
@@ -351,11 +390,42 @@ def build_supervisor_graph(
             trace_id=state.get("trace_id", ""),
             detail=bool(state.get("detail")),
             attribution=bool(state.get("attribution")),
+            metric_hints=hints,
         )
         notes = list(state.get("notes") or [])
         if result.rag is not None and result.rag.note:
             notes.append(result.rag.note)
-        return {"sql_result": result, "rag": result.rag, "notes": notes}
+        learned: dict[str, str] = {}
+        if result.status == "ok" and result.sql:
+            for term in terms:
+                existing = remembered.get(term)
+                if existing is not None and existing.source == "user":
+                    continue  # a human override is never overwritten
+                expression = extract_measure(result.sql, term)
+                if not expression:
+                    continue
+                if existing is None or existing.expression != expression:
+                    save(
+                        db_path,
+                        MetricMemory(
+                            term=term,
+                            expression=expression,
+                            source="auto",
+                            version=(existing.version + 1) if existing else 1,
+                        ),
+                    )
+                    learned[term] = expression
+        if learned:
+            record_event(
+                trace_path, state.get("trace_id", ""), "supervisor_memory",
+                status="learned", terms=sorted(learned),
+            )
+        return {
+            "sql_result": result,
+            "rag": result.rag,
+            "notes": notes,
+            "metric_notes": {**hints, **learned},
+        }
 
     def analyst_node(state: SupervisorState) -> dict:
         result: SqlAgentResult = state["sql_result"]
@@ -435,8 +505,12 @@ def build_supervisor_graph(
             status = "ok"
         elif intent == "advise":
             advice_text, status = _advice_answer(state.get("question", ""))
+            metric_line = _metric_line(state.get("metric_notes") or {})
             if analysis is not None and sql_result is not None and sql_result.status == "ok":
-                answer = f"{analysis.summary}\n\n{advice_text}" if advice_text else analysis.summary
+                body = analysis.summary
+                if metric_line:
+                    body = f"{body}\n\n{metric_line}"
+                answer = f"{body}\n\n{advice_text}" if advice_text else body
             else:
                 answer = advice_text or "现有运营手册以电商销售为主，暂时没有匹配的建议。"
         elif sql_result is None or sql_result.status != "ok" or analysis is None:
@@ -465,6 +539,9 @@ def build_supervisor_graph(
             facts = "" if (state.get("attribution_result") is not None) else _facts_line(analysis)
             if facts:
                 answer = f"{answer}\n\n{facts}"
+            metric_line = _metric_line(state.get("metric_notes") or {})
+            if metric_line:
+                answer = f"{answer}\n\n{metric_line}"
             status = "ok"
 
         if citations:
