@@ -10,7 +10,9 @@ click==8.5.1
 colorama==0.4.6
 contourpy==1.4.0
 cycler==0.12.1
+defusedxml==0.7.1
 distro==1.9.0
+et-xmlfile==2.0.0
 fonttools==4.69.1
 h11==0.16.0
 httpcore==1.0.9
@@ -39,6 +41,7 @@ matplotlib==3.11.2
 narwhals==2.30.0
 numpy==2.5.5
 openai==2.54.0
+openpyxl==3.1.5
 orjson==3.13.0
 ormsgpack==1.13.1
 packaging==26.4
@@ -52,6 +55,7 @@ pydantic_core==2.50.5
 pydeck==0.9.3
 Pygments==2.21.0
 pyparsing==3.3.3
+pypdf==6.21.4
 pytest==9.2.0
 python-dateutil==4.0.0
 python-dotenv==1.2.4

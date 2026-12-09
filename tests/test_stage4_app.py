@@ -80,6 +80,24 @@ def test_upload_activate_query_and_switch_back_to_olist(csv_dir, tmp_path, monke
     assert any(item.value == "200.00 BRL" for item in app.metric)
 
 
+def test_general_workspace_uploads_multiple_files_and_retrieves_local_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("BI_DB_PATH", str(tmp_path / "unused.db"))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=12).run()
+    app.radio(key="bi_workspace_mode").set_value("通用数据与知识库").run()
+    app.file_uploader(key="knowledge_files").set_value([
+        ("budget.csv", "部门,成本\n研发,100\n销售,50\n".encode(), "text/csv"),
+        ("policy.md", "住宿报销需要发票及付款记录。".encode(), "text/markdown"),
+    ]).run()
+    app.button(key="build_knowledge").click().run()
+    app.text_area(key="knowledge_question").set_value("住宿报销需要哪些材料？")
+    app.button(key="ask_knowledge").click().run()
+
+    assert not app.exception
+    assert any("1 张表和 1 份" in item.value for item in app.caption)
+    assert any("policy.md" in item.value and "付款记录" in item.value for item in app.text)
+
+
 def test_configured_workspace_shows_live_input_and_waits_for_submission(csv_dir, tmp_path, monkeypatch):
     db = tmp_path / "fixture.db"
     load_olist_to_sqlite(csv_dir, db)
