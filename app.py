@@ -13,6 +13,7 @@ from bi_agent.knowledge_ui import render_knowledge_workspace
 from bi_agent.metrics import available_metrics, dataset_currency, format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
 from bi_agent.state import AgentResponse, shift_month
+from bi_agent.universal_ui import render_universal_workspace
 from bi_agent.uploaded_data import CsvMapping, csv_columns, load_order_csv
 from bi_agent.workflow import run_agent
 
@@ -431,7 +432,12 @@ def render_chat_interface() -> None:
     dataset_label = "自有订单 CSV" if imported else "Olist 历史数据"
     st.set_page_config(page_title=title, layout="wide")
     st.html(Path(__file__).with_name("app.css"))
-    workspace = st.radio("分析工作台", ["电商 BI", "通用数据与知识库"], horizontal=True, key="bi_workspace_mode")
+    workspace = st.radio(
+        "分析工作台", ["电商 BI", "通用多智能体", "通用数据与知识库"], horizontal=True, key="bi_workspace_mode"
+    )
+    if workspace == "通用多智能体":
+        render_universal_workspace(load_config())
+        return
     if workspace == "通用数据与知识库":
         render_knowledge_workspace(load_config())
         return

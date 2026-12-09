@@ -1,0 +1,275 @@
+"""Universal multi-agent workbench.
+
+One page that owns the whole loop: upload tables and documents, build the
+workspace, ask a question, then inspect the answer, the execution flow, the
+chart, the rows and the evidence that produced them.
+"""
+
+import csv
+import io
+from pathlib import Path
+from uuid import uuid4
+
+import streamlit as st
+
+from bi_agent.agents.supervisor import AssistantResponse, run_assistant
+from bi_agent.ingestion.sources import SourceError
+from bi_agent.models import Config, DeepSeekModel, ModelError
+from bi_agent.rag.embedding import prepare_embedder
+from bi_agent.telemetry import export_trace_summary
+from bi_agent.workspaces import (
+    WorkspaceSummary,
+    create_workspace,
+    delete_workspace,
+    list_workspaces,
+    rebuild_index,
+)
+
+TABLE_TYPES = ["csv", "tsv", "xlsx"]
+DOC_TYPES = ["txt", "md"]
+STEP_ICONS = {"ok": "✓", "": "·"}
+
+
+def _active_workspace(config: Config, summaries: list[WorkspaceSummary]) -> WorkspaceSummary | None:
+    ids = [item.workspace_id for item in summaries]
+    stored = st.session_state.get("universal_active")
+    if stored is not None and stored not in ids:
+        # The widget has not been created yet in this run, so the key is safe to drop.
+        st.session_state.pop("universal_active", None)
+        stored = None
+    if not ids:
+        return None
+    index = ids.index(stored) if stored in ids else 0
+    chosen = st.selectbox("当前工作区", ids, index=index, key="universal_active")
+    return next(item for item in summaries if item.workspace_id == chosen)
+
+
+def _render_uploader(config: Config) -> None:
+    summaries = list_workspaces(config.workspace_dir)
+    with st.expander("上传数据集", expanded=not summaries):
+        st.caption(
+            "表格支持 CSV、TSV、XLSX（多工作表会拆成多张表）；文档支持 TXT、Markdown，用于回答制度与口径问题。"
+            "单次最多 48 个文件、总计 40 MB。"
+        )
+        left, right = st.columns(2)
+        with left:
+            tables = st.file_uploader(
+                "数据表", type=TABLE_TYPES, accept_multiple_files=True, key="universal_tables"
+            )
+        with right:
+            documents = st.file_uploader(
+                "业务文档（可选）", type=DOC_TYPES, accept_multiple_files=True, key="universal_docs"
+            )
+        selected = [*tables, *documents]
+        if st.button("建立工作区并索引", key="build_universal", type="primary", disabled=not selected):
+            payload = [(item.name, item.getvalue()) for item in selected]
+            with st.spinner("正在自动建表、剖析结构并写入向量索引"):
+                try:
+                    build = create_workspace(payload, config)
+                except SourceError as exc:
+                    st.error(str(exc))
+                    return
+                except Exception as exc:  # never lose the UI over one bad file
+                    st.error(f"建库失败：{exc}")
+                    return
+            st.session_state.universal_active = build.workspace.workspace_id
+            st.session_state.pop("universal_answer", None)
+            if build.notices:
+                st.session_state.universal_notices = list(build.notices)
+            st.rerun()
+
+
+def _render_workspace_bar(config: Config, workspace: WorkspaceSummary) -> None:
+    meta, actions = st.columns([3, 1])
+    with meta:
+        bits = [f"**{workspace.workspace_id}**", workspace.describe()]
+        if workspace.embedding_backend:
+            bits.append(f"向量 {workspace.embedding_backend}（{workspace.embedding_dimensions} 维）")
+        if workspace.index_status:
+            bits.append(f"索引 {workspace.index_status}")
+        st.caption(" · ".join(bits))
+        if workspace.sources:
+            st.caption("来源：" + "、".join(workspace.sources[:6]))
+    with actions:
+        rebuild, remove = st.columns(2)
+        if rebuild.button("重建索引", key="rebuild_index"):
+            with st.spinner("正在重建向量索引"):
+                try:
+                    result = rebuild_index(config, workspace.workspace_id)
+                    st.toast(f"索引已重建：{result.get('schema_chunks', 0)} 表 / {result.get('doc_chunks', 0)} 文档")
+                except Exception as exc:
+                    st.error(f"重建失败：{exc}")
+        if remove.button("删除工作区", key="delete_workspace"):
+            delete_workspace(config.workspace_dir, workspace.workspace_id)
+            st.session_state.pop("universal_answer", None)
+            st.rerun()
+
+
+def _render_flow(trace: dict) -> None:
+    steps = trace.get("steps") or []
+    if not steps:
+        st.caption("没有记录到执行步骤。")
+        return
+    rows = []
+    for step in steps:
+        elapsed = step.get("elapsed_ms")
+        if elapsed is None:
+            shown = "—"
+        elif int(elapsed) == 0:
+            shown = "<1 ms"
+        else:
+            shown = f"{int(elapsed)} ms"
+        rows.append(
+            {
+                "步骤": step.get("label") or step.get("step"),
+                "状态": "完成" if step.get("status") in {"ok", "", None} else step.get("status"),
+                "耗时": shown,
+            }
+        )
+    st.dataframe(rows, hide_index=True)
+    tokens = []
+    if trace.get("input_tokens"):
+        tokens.append(f"输入 {trace['input_tokens']:,} tokens")
+    if trace.get("output_tokens"):
+        tokens.append(f"输出 {trace['output_tokens']:,} tokens")
+    if tokens:
+        st.caption(" · ".join(tokens))
+
+
+def _download_button(response: AssistantResponse) -> None:
+    if response.rows is None or not response.rows.rows:
+        return
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(response.rows.columns)
+    writer.writerows(response.rows.rows)
+    st.download_button(
+        "下载明细 CSV",
+        data=buffer.getvalue().encode("utf-8-sig"),
+        file_name=f"{response.workspace_id}-{response.trace_id[:8]}.csv",
+        mime="text/csv",
+        key="download_detail",
+    )
+
+
+def _render_evidence(response: AssistantResponse) -> None:
+    if response.sql:
+        st.html('<span class="bi-readonly">sqlglot 只读校验通过 · 单条 SELECT</span>')
+        st.code(response.sql, language="sql")
+    else:
+        st.info("本次没有执行 SQL。")
+    rag = response.rag
+    if rag is not None and rag.docs:
+        st.subheader("资料召回")
+        for hit in rag.docs:
+            with st.expander(f"[{hit.doc_id}] {hit.source} · {hit.location}"):
+                st.text(hit.text)
+    if response.citations:
+        st.caption("引用：" + "、".join(f"[{item}]" for item in response.citations))
+    if rag is not None and rag.tables:
+        st.subheader("命中数据表")
+        st.caption("、".join(hit.table_name for hit in rag.tables))
+    st.caption(f"追踪编号 {response.trace_id}")
+
+
+def _render_answer(config: Config, response: AssistantResponse) -> None:
+    trace = export_trace_summary(config.trace_path, response.trace_id)
+    left, right = st.columns([1, 1.25], gap="medium")
+    with left, st.container(border=True):
+        st.subheader("分析结论")
+        if response.status == "ok":
+            st.markdown(response.answer)
+        elif response.status == "rejected":
+            st.warning(response.answer)
+        elif response.status == "clarify":
+            st.info(response.answer)
+        else:
+            st.error(response.answer)
+        st.subheader("多智能体执行流")
+        _render_flow(trace)
+
+    with right, st.container(border=True):
+        charts, detail, evidence = st.tabs(["图表", "明细数据", "依据"])
+        with charts:
+            analysis = response.analysis
+            if analysis is not None and analysis.chart_spec:
+                st.plotly_chart(analysis.chart_spec, width="stretch")
+                st.caption(analysis.summary)
+            elif analysis is not None:
+                st.info(analysis.summary)
+            else:
+                st.info("本次没有可展示的图表。")
+        with detail:
+            if response.rows is not None and response.rows.rows:
+                st.dataframe(
+                    [dict(zip(response.rows.columns, row)) for row in response.rows.rows],
+                    hide_index=True,
+                )
+                if response.rows.truncated:
+                    st.caption("结果已按上限截断，请缩小查询范围。")
+                _download_button(response)
+            else:
+                st.info("本次没有可展示的数据明细。")
+        with evidence:
+            _render_evidence(response)
+
+
+def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
+    st.markdown("#### 提问")
+    if not config.api_key:
+        st.caption("当前未配置 DEEPSEEK_API_KEY，只能检索资料，无法生成 SQL。")
+    with st.form("universal_question_form"):
+        question = st.text_area(
+            "问题",
+            key="universal_question",
+            height=90,
+            max_chars=2000,
+            placeholder="例如：各品类的销售额分别是多少？年度预算超支会怎么处理？",
+        )
+        submitted = st.form_submit_button("提交分析", type="primary", key="ask_universal")
+    if submitted:
+        if not question.strip():
+            st.warning("请输入问题。")
+            return
+        model = None
+        if config.api_key:
+            try:
+                model = DeepSeekModel(config)
+            except ModelError as exc:
+                st.warning(str(exc))
+        embedder, status = prepare_embedder(config)
+        with st.spinner("智能体协作中"):
+            response = run_assistant(
+                question,
+                workspace=workspace,
+                model=model,
+                workspace_dir=config.workspace_dir,
+                embedder=embedder,
+                embedder_status=status,
+                trace_path=config.trace_path,
+                trace_id=uuid4().hex,
+            )
+        st.session_state.universal_answer = response
+
+    response = st.session_state.get("universal_answer")
+    if response is not None and response.workspace_id == workspace.workspace_id:
+        _render_answer(config, response)
+
+
+def render_universal_workspace(config: Config) -> None:
+    st.header("通用多智能体分析台")
+    st.caption("上传任意业务数据，由 Supervisor 调度取数、分析与文档检索三个专员，输出带依据的结论。")
+    notices = st.session_state.pop("universal_notices", None)
+    if notices:
+        for notice in notices:
+            st.warning(notice)
+    _render_uploader(config)
+    summaries = list_workspaces(config.workspace_dir)
+    if not summaries:
+        st.info("还没有工作区。请上传 CSV / Excel 表格，必要时补充制度文档，然后建立工作区。")
+        return
+    workspace = _active_workspace(config, summaries)
+    if workspace is None:
+        return
+    _render_workspace_bar(config, workspace)
+    _render_ask(config, workspace)

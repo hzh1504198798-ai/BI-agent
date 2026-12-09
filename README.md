@@ -1,95 +1,133 @@
-# Olist BI 智能体
+# 通用多智能体 BI 分析台
 
-通过自然语言分析 Olist 电商历史订单。系统把问题解析成指标、期间和维度，生成受限的参数化 SQL。分析节点用 Python 计算同环比、量价贡献与州或品类贡献，再输出图表、口径、SQL 和执行参数。
+上传任意业务表格与制度文档，用自然语言提问，由多个职责隔离的智能体协作完成
+**检索 → 只读取数 → 混合分析 → 带依据的结论**。仓库同时保留一个已验收的
+Olist 电商 BI 基线，用于回归对照。
 
 ## 运行
 
-在 Windows PowerShell 和 Python 3.12 环境下运行以下命令。已有项目虚拟环境时，使用其 Python 即可。
+Windows + PowerShell + Python 3.12。
 
 ```powershell
 python -m venv .venv
-$biPython = ".\.venv\Scripts\python.exe"
-& $biPython -m pip install -r requirements.lock
-& $biPython -m pip install --no-deps -e .
+$bi = ".\.venv\Scripts\python.exe"
+& $bi -m pip install -r requirements.lock
+& $bi -m pip install --no-deps -e .
+Copy-Item .env.example .env      # 填入 DEEPSEEK_API_KEY（可选 DASHSCOPE_API_KEY）
+& $bi -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-从 [Olist 原始发布页](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) 下载并解压数据。把 `olist_orders_dataset.csv`、`olist_order_items_dataset.csv`、`olist_order_payments_dataset.csv`、`olist_products_dataset.csv`、`olist_customers_dataset.csv` 放到 `data/raw/`。
+打开 <http://127.0.0.1:8501>。不要用 `--system-site-packages` 建环境：那会让项目借到
+系统里的旧版依赖，`streamlit` 版本对不上时页面直接报错。
+
+Olist 基线需要额外导入数据：
 
 ```powershell
-& $biPython scripts/init_db.py --csv-dir data/raw --db data/olist.db
-& $biPython -m streamlit run app.py --server.address 127.0.0.1
+# 五张 CSV 放到 data/raw/ 后
+& $bi scripts/init_db.py --csv-dir data/raw --db data/olist.db
 ```
 
-打开 [本地页面](http://127.0.0.1:8501/)。在左侧选择「功能演示」，可以依次测试单月查数、订单趋势、销售归因、月份澄清和只读保护。尚未配置密钥时，页面使用本地 Olist 快照运行预设示例。右侧切换「结果与图表」「明细数据」「口径与 SQL」，查询依据展示实际执行的参数化 SQL 和参数。
+## 三个工作台
 
-### 分析自有订单数据
-
-在页面顶部展开「导入或切换数据集」，上传订单 CSV，选择订单日期列、销售额列和币种，再点击「导入并启用」。可选映射包括订单编号、地区、品类和实付金额。CSV 需要表头，每行对应一笔订单。请先筛出应纳入分析的订单，金额列使用非负数字，日期可用 `YYYY-MM-DD` 或 `YYYY/MM/DD`。支持 UTF-8 或 GB18030 编码，文件上限为 15 MB、150,000 行。映射订单编号时会检查重复。
-
-自有数据的可用月份依据文件记录生成，页面会标明记录覆盖的起止日期。程序使用本地临时 SQLite 快照完成分析，分析范围和功能取决于列映射。当前页面可以重新导入文件，或切回内置数据集。新浏览器会话可重新上传。
-
-### 通用数据与知识库
-
-在页面顶部选择「通用数据与知识库」。可通过「添加文件或 ZIP」选择资料，也可通过「选择本地文件夹」一次导入其中的文件和子文件夹。两个入口可以同时使用，选好后点击「建立知识库」。支持 CSV、TSV、XLSX、TXT、Markdown、DOCX、文字版 PDF，以及包含这些文件的 ZIP。文件夹上传会保留相对路径，方便区分不同目录下的同名文件。
-
-表格首个非空行用作表头，Excel 会按工作表建立独立数据源。扫描版 PDF 请先识别成文字。上传总量上限为 40 MB，单文件上限为 20 MB，压缩包最多展开至 80 MB。切换工作台可以返回电商 BI。
-
-- 输入「数据概览」查看文件、表格和数值列。输入「按部门汇总成本」可按一张表计算并显示筛选范围、分组结果和有效行数。多张表口径重叠时可使用表编号指定来源。
-- 文档检索按问题匹配片段，回答下方可查看原文件和页、行或段落。默认本地处理，支持查看检索原文和简单表格统计。开启 DeepSeek 后，可用自然语言生成筛选计划并归纳文档。模型接收问题、候选表的表头和检索命中的文档片段，表格明细和数值计算留在本机。
-
-### 使用真实模型
-
-把 `.env.example` 复制成项目根目录下的 `.env`，在本机填入 `DEEPSEEK_API_KEY`，或通过 PowerShell 进程环境提供密钥。默认直连模型是 `deepseek-flash`。配置后页面默认进入「自由提问」，可手动输入新问题。「填入示例」只填充输入框，点击「提交分析」才调用模型。也可通过命令行执行：
-
-```powershell
-& $biPython -m bi_agent.cli "2017 年 12 月商品销售额为什么比上月低？按州和品类说明。"
-```
-
-数据、SQLite 文件、密钥、追踪文件以及本地评测产物使用 Git 忽略规则。在线模型接收用户提问和指标上下文，SQL 执行与原始交易数据保留在本地。
-
-自由提问可输入「给我提出几个可以执行的提高销售额的办法」。系统检索项目内的电商运营手册，按相关度整理执行步骤与验证指标。「知识依据」显示条目编号和适用条件。这些内容供试点验证。也可以通过「功能演示 → 销售增长建议」查看预设流程。
-
-## 验收
-
-```powershell
-& $biPython -m pytest -q
-& $biPython -m evals.run_eval --variant v1 --split dev --backend replay --output artifacts/dev-replay.json
-& $biPython -m evals.run_eval --variant v1 --split acceptance --backend replay --output artifacts/v1-olist-replay.json
-```
-
-预设评测把固定查询计划送入应用，仍使用真实 SQL、Python 报告与独立原始表查询进行对账。真实模型评测覆盖将自然语言转换为正确计划的能力，并另外计分。
-
-```powershell
-& $biPython -m evals.run_eval --variant v1 --split smoke --backend deepseek --max-calls 3 --output artifacts/deepseek-smoke.json
-& $biPython -m evals.run_eval --variant v1 --split acceptance --backend deepseek --max-calls 30 --output artifacts/deepseek-v1.json
-```
-
-批量调用前核对预算。报告记录题数、按题结果、时延、模型用量与原始快照哈希。不同候选版本的评测文件可用 `python -m evals.compare_runs <baseline.json> <candidate.json>` 比较。目前先以单 Agent 交付，获取真实模型错题后再判断是否需要架构拆分。
-
-### 阶段验证结果
-
-| 阶段 | 已验证结果 |
+| 工作台 | 用途 |
 | --- | --- |
-| S0 数据底座 | 从 Kaggle 获取五张核心表，导入 99,441 笔订单。96,478 笔有效订单的订单级金额与明细金额对账一致 |
-| S1 单 Agent 查数 | 固定计划覆盖 10 个对账案例。验证只允许访问批准的分析视图，查询结果达到上限时会标记或要求缩小范围 |
-| S2 归因与评测 | 独立参考 SQL 核对真实 Olist 数据。预设计划 30/30，DeepSeek Flash 正式评测 28/30，两道写入请求均被拒绝 |
-| S3 性能复盘 | 同批题均为 30/30。一次本地对照中 P95 从 5,390 ms 降至 2,625 ms。采用明细视图过滤并保留单 Agent |
-| S4 页面交付 | 在浏览器复核 2017 年 12 月销售额环比 −26.50%、图表和 SQL 依据，并确认修改请求返回只读提示 |
+| **通用多智能体** | 新入口。上传 CSV/TSV/XLSX + TXT/MD，自动建表、剖析结构、建立向量索引，然后提问 |
+| **电商 BI** | Olist 单智能体基线，保留作回归对照与演示兜底 |
+| **通用数据与知识库** | 早期实现，支持 PDF/DOCX/ZIP 与表格聚合；与新入口功能有重叠，保留但不再扩展 |
+
+### 通用多智能体的使用流程
+
+1. 顶部「上传数据集」选择表格（必填）与业务文档（可选），点「建立工作区并索引」。
+2. 页面显示自动识别出的表、行数、文档数与索引状态。
+3. 在「提问」里输入问题，点「提交分析」。
+4. 左侧显示结论与**多智能体执行流**（每步耗时、Token）；右侧三个标签页分别是
+   交互式 Plotly 图表、可下载的明细数据、以及带只读校验徽章的 SQL 与文档召回依据。
+
+## 多智能体架构
+
+```
+Supervisor（意图识别与路由，不持有 SQL/计算工具）
+  ├── 文档专员：检索业务文档，只允许引用真实片段
+  ├── RAG + SQL 专员：检索表结构 → 生成只读 SQL → 校验 → 执行 → 有限自修正
+  └── Analyst + Viz 专员：确定性统计优先，受限沙箱兜底，最后做数值核对
+```
+
+关键约束：
+
+- **只读三层防护**：`sqlglot` 单语句校验 → `mode=ro` + `PRAGMA query_only` →
+  授权回调 + 3 秒进度中断 + 结果行数上限。表和列都按真实目录核对，未知表是拒绝而不是探测。
+- **列级校验防静默错数**：SQLite 会把不存在的 `"列名"` 当成字符串字面量，
+  `SUM("salary")` 会返回 `0.0` 而不是报错。护栏会先比对真实列目录，把幻列转成可修复的
+  错误交给自修正。
+- **结论中的数字可追溯**：最终答案的数字全部来自 Analyst 的受校验输出；
+  `verify_numbers()` 会把摘要里的每个数字与计算结果按显示精度比对。
+- **向量索引可重建**：SQLite 是事实来源（表、画像、文档片段），Chroma 只是派生索引；
+  索引缺失或异常时自动回落到关键词检索。
+
+### Embedding 后端
+
+DeepSeek 没有 embedding 接口，因此向量检索依赖第三方。项目实现了双后端：
+
+- `dashscope`：阿里云 OpenAI 兼容端点（`text-embedding-v3`）
+- `local`：确定性字符 n-gram 哈希向量，离线、无需网络、跨进程可复现
+
+`EMBEDDING_BACKEND=auto`（默认）会优先尝试在线，**鉴权成功但额度不可用时自动降级为本地**，
+并把降级原因显示在页面上，不会阻塞建库、测试或演示。
+
+## 评测
+
+```powershell
+# 单元与 UI 测试
+& $bi -m pytest -q
+
+# Olist 单智能体基线（30 题，离线回放）
+& $bi -m evals.run_eval --variant v1 --split acceptance --backend replay
+
+# 跨数据集多智能体评测（36 题：人事 18 + 电商 18）
+& $bi -m evals.cross.build_cases                       # 由原始文件独立算出期望值
+& $bi -m evals.cross_eval --backend replay --arm both --output artifacts/cross-replay.json
+& $bi -m evals.cross_eval --backend deepseek --arm multi --output artifacts/cross-full.json
+
+# 单 Agent 基线 vs 多 Agent 对照（同一批题）
+& $bi -m evals.cross_eval --backend deepseek --arm both --ids H01,H06,H12,H14,H17,S02,S06,S11,S13,S15,S18
+```
+
+评测题集的期望值由 `evals/cross/build_cases.py` 用 pandas 从原始样本独立计算，
+与 SQLite 通路互不影响。逐题结果、分类通过率、P50/P95 与 Token 都写入报告文件。
+
+### 已记录结果
+
+| 评测 | 结果 |
+| --- | --- |
+| 单元 + UI 测试 | 165 passed |
+| Olist 基线（30 题，回放） | 30/30 |
+| 跨数据集（36 题，真实模型） | **36/36**，P50 2.5s / P95 5.2s |
+| 分题型 | 查数 9/9 · 多表 JOIN 4/4 · 口径 8/8 · 归因 6/6 · 文档 6/6 · 边界 3/3 |
+| A/B（11 题同题） | 多 Agent 11/11 vs 单 Agent 7/11 |
+| A/B 按判分类型 | 数值题 6/6 vs 6/6；语言题 5/5 vs 1/5 |
+| A/B 延迟 | 多 Agent P50 2.7s vs 单 Agent 1.2s |
+
+结论写明白：多智能体的收益不在 Text-to-SQL（数值题打平），而在**意图路由、文档问答与
+拒答边界**；代价是大约 2 倍的延迟。
 
 ## 数据与工程说明
 
-- `load_olist_to_sqlite()` 检查主外键、记录样本覆盖和文件哈希。金额以整数分入库。先分别聚合明细和支付，再构建一单一行的订单视图。
-- Olist 演示区间为 2017 年 1 月至 2018 年 8 月。首尾零散月份不参与比较。2017 年 1 月的首笔记录为 1 月 5 日，涉及当月的结论按快照已记录交易解释。
-- `build_query_plan()` 解析指标和期间，`generate_sql()` 按指标和维度编译参数化查询。模型账号不能直接连接数据库，应用运行时只读。
-- `execute_readonly_sql()` 同时限制语句、视图、执行时间和返回行数。明细查询发生可修复的结构错误时，支持的指标和维度可按同一口径从订单视图重试一次。
-- `decompose_order_value()` 按先变订单量、后变客单价拆解。地区与品类贡献分开对账。数据可用于定位波动集中在哪些分组。
-- `record_event()` 保存最小追踪信息到 `artifacts/traces.jsonl`。查看页面中对应的追踪编号，即可定位模型计划、查询尝试次数与耗时。
+- `data/samples/hr`、`data/samples/shop` 是两套合成行业数据，生成脚本随仓库提交，
+  可重复生成相同字节。
+- 文件上限：单文件 20 MB、单次 40 MB、解压 80 MB、48 个文件；单表 15 万行、128 列。
+- 日期统一存成 ISO 文本，金额列按实数存储并在展示层按两位小数舍入；
+  逐分精确只保证在 Olist 基线（整数分入库）。
+- 追踪写入 `artifacts/traces.jsonl`，按 `trace_id` 可回查每步耗时与 Token。
+- `.env`、`data/raw/`、`data/workspaces/`、`artifacts/` 都在忽略规则内。
 
-## 两分钟业务演示
+## 已知限制
 
-1. 选「单月商品销售额」，打开查询依据，说明已送达、按购买时间、排除运费的口径。
-2. 选「2017 年 12 月销售变化」，查看两期销售额、订单量与客单价贡献，再展开州或品类明细核对排序。
-3. 选「只读请求验证」，展示业务用户在同一界面看到的拒绝结果。
-4. 向运营试用者确认口径和图表能否支持其复盘，并记录一个具体追问。用同一条参考 SQL 复测改动。
+- **受限沙箱不是安全边界**：AST 白名单 + 子进程 + 超时能挡住误用与常规越权，
+  挡不住有备而来的攻击者。它用于「模型生成的分析代码」这类低信任输入，不用于执行不可信代码。
+- 跨数据集的自动 JOIN 依赖同名标识列推断，列名语义不一致时需要业务文档说明。
+- 文档问答的召回基于向量/关键词，长文档的跨段推理能力有限。
+- 阿里云 embedding 免费额度当前不可用，在线向量通路已实现但仅在本地兜底模式下验证。
 
-阶段和验收规则见 [开发规划](BI智能体分阶段开发规划.md)。
+## 两分钟演示
+
+见 [演示脚本](docs/demo.md)。
