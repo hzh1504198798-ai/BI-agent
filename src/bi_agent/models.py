@@ -1,35 +1,11 @@
 import json
-import os
 from collections import deque
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
-from dotenv import dotenv_values
+from bi_agent.config import Config, load_config
 
-
-@dataclass(frozen=True)
-class Config:
-    db_path: Path
-    trace_path: Path
-    base_url: str
-    model: str
-    api_key: str = field(repr=False)
-
-
-def load_config(env_file: Path | None = Path(".env")) -> Config:
-    local = dotenv_values(env_file, interpolate=False) if env_file and env_file.is_file() else {}
-
-    def value(key: str, default: str = "") -> str:
-        return os.getenv(key, local.get(key) or default)
-
-    return Config(
-        db_path=Path(value("BI_DB_PATH", "data/olist.db")),
-        trace_path=Path(value("BI_TRACE_PATH", "artifacts/traces.jsonl")),
-        base_url=value("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        model=value("DEEPSEEK_MODEL", "deepseek-flash"),
-        api_key=value("DEEPSEEK_API_KEY"),
-    )
+__all__ = ["Config", "load_config", "ModelResponse", "FakeModel", "ModelError", "DeepSeekModel"]
 
 
 @dataclass(frozen=True)

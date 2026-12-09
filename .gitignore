@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 /data/raw/
 /data/*.db*
+/data/workspaces/
 /artifacts/
 /build/
 /dist/
