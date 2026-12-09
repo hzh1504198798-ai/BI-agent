@@ -17,6 +17,7 @@ from bi_agent.ingestion.sources import SourceError
 from bi_agent.memory import MetricMemory, forget as forget_metric, load as load_metrics, save as save_metric
 from bi_agent.models import Config, DeepSeekModel, ModelError
 from bi_agent.rag.embedding import prepare_embedder
+from bi_agent.skills import audit_workspace
 from bi_agent.telemetry import export_trace_summary
 from bi_agent.workspaces import (
     WorkspaceSummary,
@@ -376,6 +377,45 @@ def _render_memory_panel(workspace: WorkspaceSummary) -> None:
         st.rerun()
 
 
+def _render_health(workspace: WorkspaceSummary) -> None:
+    """The audit runs on the stored profile, so it costs one small read."""
+    db_path = Path(workspace.db_path)
+    try:
+        report = audit_workspace(db_path)
+    except Exception as exc:  # a corrupt profile must not hide the workbench
+        st.caption(f"体检暂时不可用：{exc}")
+        return
+    with st.expander(f"数据体检 · {report.headline()}"):
+        problems = [issue for issue in report.issues if issue.severity == "warn"]
+        for issue in problems[:8]:
+            st.caption(f"⚠ {issue.table}：{issue.message}")
+        notes = [issue for issue in report.issues if issue.severity == "info"]
+        for issue in notes[:4]:
+            st.caption(f"· {issue.table}：{issue.message}")
+        if report.coverage:
+            st.caption("时间覆盖：")
+            for line in report.coverage[:4]:
+                st.caption(f"- {line}")
+        if report.joins:
+            st.caption("可关联：" + report.joins[0])
+            if len(report.joins) > 1:
+                st.caption(f"（另有 {len(report.joins) - 1} 条关联线索）")
+        if report.suggestions:
+            st.markdown("**建议口径**")
+            for index, suggestion in enumerate(report.suggestions):
+                left, right = st.columns([3, 1])
+                left.caption(suggestion.describe())
+                if right.button("采用", key=f"adopt_{workspace.workspace_id}_{index}"):
+                    save_metric(
+                        db_path,
+                        MetricMemory(suggestion.term, suggestion.expression, source="user"),
+                    )
+                    st.toast(f"已记住：{suggestion.term} = {suggestion.expression}")
+                    st.rerun()
+        else:
+            st.caption("没有识别出可用的指标列，可以在「指标口径」里手动指定。")
+
+
 def render_universal_workspace(config: Config) -> None:
     st.header("通用多智能体分析台")
     st.caption("上传任意业务数据，由 Supervisor 调度取数、分析与文档检索三个专员，输出带依据的结论。")
@@ -389,4 +429,5 @@ def render_universal_workspace(config: Config) -> None:
         st.info("左侧还没有工作区。点「＋ 新建工作区」上传表格或文档，命名后创建。")
         return
     _render_workspace_header(workspace)
+    _render_health(workspace)
     _render_ask(config, workspace)
