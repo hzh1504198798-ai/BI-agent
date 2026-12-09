@@ -68,7 +68,8 @@ Supervisor（意图识别与路由，不持有 SQL/计算工具）
 
 DeepSeek 没有 embedding 接口，因此向量检索依赖第三方。项目实现了双后端：
 
-- `dashscope`：阿里云 OpenAI 兼容端点（`text-embedding-v3`）
+- `dashscope`：阿里云 OpenAI 兼容端点（默认 `qwen3.7-text-embedding`；可用模型取决于账号与地域开通情况，
+  以 `client.models.list()` 返回的清单为准）
 - `local`：确定性字符 n-gram 哈希向量，离线、无需网络、跨进程可复现
 
 `EMBEDDING_BACKEND=auto`（默认）会优先尝试在线，**鉴权成功但额度不可用时自动降级为本地**，
