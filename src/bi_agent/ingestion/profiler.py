@@ -252,12 +252,22 @@ def _as_json(profile: TableProfile) -> dict:
 
 
 def read_profiles(db_path: Path) -> list[TableProfile]:
-    """Read persisted profiles. Recomputes when an older workspace lacks them."""
-    with closing(connect(db_path)) as db:
-        try:
-            rows = db.execute("SELECT profile_json FROM _bi_profile ORDER BY table_name").fetchall()
-        except sqlite3.DatabaseError:
-            rows = []
+    """Read persisted profiles. Recomputes when an older workspace lacks them.
+
+    A workspace can disappear while a browser session still points at it, so a
+    missing database is "no tables" rather than an exception.
+    """
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        return []
+    try:
+        with closing(connect(db_path)) as db:
+            try:
+                rows = db.execute("SELECT profile_json FROM _bi_profile ORDER BY table_name").fetchall()
+            except sqlite3.DatabaseError:
+                rows = []
+    except sqlite3.DatabaseError:
+        return []
     if not rows:
         return profile_database(db_path)
     profiles = []

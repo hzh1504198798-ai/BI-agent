@@ -181,6 +181,35 @@ def test_invalid_plan_falls_back_to_heuristics(hr_workspace):
     assert response.status == "ok"
 
 
+def test_a_deleted_workspace_returns_a_friendly_error(hr_workspace):
+    """A browser tab can still point at a workspace someone else deleted."""
+    from bi_agent.workspaces import delete_workspace
+
+    config, build = hr_workspace
+    delete_workspace(config.workspace_dir, build.workspace.workspace_id)
+    model = RoutedModel(plan={"intent": "query"})
+    response = run_assistant(
+        "公司月薪合计是多少", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "error"
+    assert "工作区" in response.answer
+    assert model.roles == []
+
+
+def test_listing_workspaces_skips_a_broken_database(hr_workspace, tmp_path):
+    from pathlib import Path
+
+    from bi_agent.workspaces import list_workspaces
+
+    config, build = hr_workspace
+    broken = Path(config.workspace_dir) / "broken-one"
+    broken.mkdir(parents=True, exist_ok=True)
+    (broken / "workspace.db").write_bytes(b"not a sqlite database")
+    listed = {item.workspace_id for item in list_workspaces(config.workspace_dir)}
+    assert build.workspace.workspace_id in listed
+    assert "broken-one" not in listed
+
+
 def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "query"})

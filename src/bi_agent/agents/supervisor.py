@@ -409,6 +409,12 @@ def run_assistant(
     started = time.monotonic()
     if not question.strip():
         return AssistantResponse("clarify", "clarify", "请输入要分析的问题。", workspace.workspace_id, trace_id)
+    if not Path(workspace.db_path).is_file():
+        return AssistantResponse(
+            "error", "unknown", "当前工作区已不存在，可能已被删除。请重新选择或上传数据集。",
+            workspace.workspace_id, trace_id,
+            elapsed_ms=round((time.monotonic() - started) * 1000),
+        )
 
     from bi_agent.ingestion.doc_loader import read_documents
     from bi_agent.ingestion.profiler import read_profiles

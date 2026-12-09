@@ -263,16 +263,20 @@ def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
                 st.warning(str(exc))
         embedder, status = prepare_embedder(config)
         with st.spinner("智能体协作中"):
-            response = run_assistant(
-                question,
-                workspace=workspace,
-                model=model,
-                workspace_dir=config.workspace_dir,
-                embedder=embedder,
-                embedder_status=status,
-                trace_path=config.trace_path,
-                trace_id=uuid4().hex,
-            )
+            try:
+                response = run_assistant(
+                    question,
+                    workspace=workspace,
+                    model=model,
+                    workspace_dir=config.workspace_dir,
+                    embedder=embedder,
+                    embedder_status=status,
+                    trace_path=config.trace_path,
+                    trace_id=uuid4().hex,
+                )
+            except Exception as exc:  # a vanished workspace must not blow up the page
+                st.error(f"分析未能完成：{exc}")
+                return
         st.session_state.universal_answer = response
 
     response = st.session_state.get("universal_answer")

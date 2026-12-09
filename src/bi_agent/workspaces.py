@@ -105,8 +105,12 @@ def summarise_workspace(workspace_dir: Path, workspace_id: str) -> WorkspaceSumm
     db_path = workspace_db(workspace_dir, workspace_id)
     if not db_path.is_file():
         return None
-    meta = _read_meta(db_path)
-    profiles = read_profiles(db_path)
+    try:
+        meta = _read_meta(db_path)
+        profiles = read_profiles(db_path)
+    except sqlite3.DatabaseError:
+        # A half-written or removed database must not break the whole listing.
+        return None
     return WorkspaceSummary(
         workspace_id=workspace_id,
         db_path=db_path,
