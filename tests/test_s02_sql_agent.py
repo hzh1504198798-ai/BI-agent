@@ -234,6 +234,15 @@ def test_prompt_carries_schema_but_not_raw_rows(hr_workspace):
     assert "张伟" not in prompt
 
 
+def test_detail_mode_asks_for_row_level_data():
+    rag = RagContext(tables=(), docs=(), embedder="local")
+    aggregate = build_prompt("问题", rag, ["t1"])
+    detailed = build_prompt("问题", rag, ["t1"], detail=True)
+    assert "Prefer aggregation" in aggregate
+    assert "row-level detail" in detailed
+    assert "Prefer aggregation" not in detailed
+
+
 def test_document_only_workspace_asks_for_a_table(hr_workspace):
     config, build = hr_workspace
     from bi_agent.workspaces import create_workspace
