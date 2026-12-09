@@ -46,17 +46,16 @@ INTEGRAL = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)$")
 DECIMAL = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 LEADING_ZERO = re.compile(r"[+-]?0\d+$")
 DATE_HINT = re.compile(r"[-/年月]")
+MONTH_ONLY = ("%Y-%m", "%Y/%m", "%Y年%m月")
 DATE_FORMATS = (
     "%Y-%m-%d %H:%M:%S",
     "%Y/%m/%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
     "%Y-%m-%d",
     "%Y/%m/%d",
-    "%Y-%m",
-    "%Y/%m",
     "%Y年%m月%d日",
-    "%Y年%m月",
     "%d/%m/%Y",
+    *MONTH_ONLY,
 )
 DECLARED = {"integer": "INTEGER", "real": "REAL", "date": "TEXT", "text": "TEXT"}
 
@@ -85,6 +84,11 @@ def _cell(value) -> str:
 
 
 def _normalise_date(text: str) -> str | None:
+    """ISO text for day-precision dates, ``YYYY-MM`` for month-only values.
+
+    Keeping month granularity matters: a column named 月份 becomes ``2024-02``,
+    so both ``substr(col, 1, 7)`` and the natural ``col = '2024-02'`` work.
+    """
     try:
         return datetime.fromisoformat(text).isoformat(sep=" ", timespec="seconds")
     except ValueError:
@@ -94,6 +98,8 @@ def _normalise_date(text: str) -> str | None:
             parsed = datetime.strptime(text, pattern)
         except ValueError:
             continue
+        if pattern in MONTH_ONLY:
+            return parsed.strftime("%Y-%m")
         return parsed.isoformat(sep=" ", timespec="seconds")
     return None
 

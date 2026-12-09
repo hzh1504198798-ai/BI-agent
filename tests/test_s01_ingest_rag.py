@@ -313,6 +313,28 @@ def test_documents_are_persisted_for_offline_retrieval(tmp_path):
     assert restored[0].location.startswith("第 1")
 
 
+def test_month_only_dates_keep_their_granularity(tmp_path):
+    """A 月份 column must stay ``YYYY-MM``, not become the first day of the month."""
+    payload = "月份,销售额\n2023-12,100\n2024-01,120\n2024-02,90\n".encode("utf-8")
+    result = ingest_tabular_files([("monthly.csv", payload)], tmp_path / "month.db")
+    column = next(c for c in result.tables[0].columns if c.name == "月份")
+    assert column.logical_type == "date"
+    assert column.minimum == "2023-12"
+    assert column.maximum == "2024-02"
+
+    import sqlite3
+
+    with sqlite3.connect(result.db_path) as db:
+        rows = db.execute(f'SELECT "月份" FROM "{result.tables[0].table_name}" ORDER BY 1').fetchall()
+    assert [row[0] for row in rows] == ["2023-12", "2024-01", "2024-02"]
+
+
+def test_inconsistent_column_count_is_rejected_with_a_notice(tmp_path):
+    payload = "部门,成本\n研发,100\n销售,60,多余\n".encode("utf-8")
+    with pytest.raises(SourceError, match="列数"):
+        ingest_tabular_files([("bad.csv", payload)], tmp_path / "bad.db")
+
+
 def test_sources_reject_path_traversal():
     with pytest.raises(SourceError):
         normalise_sources([("../secret.csv", b"a,b\n1,2\n")])
