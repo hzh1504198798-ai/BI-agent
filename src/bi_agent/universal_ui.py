@@ -39,8 +39,12 @@ def _active_workspace(config: Config, summaries: list[WorkspaceSummary]) -> Work
         stored = None
     if not ids:
         return None
-    index = ids.index(stored) if stored in ids else 0
-    chosen = st.selectbox("当前工作区", ids, index=index, key="universal_active")
+    if stored in ids:
+        # Passing index as well would make Streamlit warn about a widget that has
+        # both a default and a session-state value.
+        chosen = st.selectbox("当前工作区", ids, key="universal_active")
+    else:
+        chosen = st.selectbox("当前工作区", ids, index=0, key="universal_active")
     return next(item for item in summaries if item.workspace_id == chosen)
 
 
@@ -201,8 +205,8 @@ def _render_answer(config: Config, response: AssistantResponse) -> None:
             st.info(response.answer)
         else:
             st.error(response.answer)
-        st.subheader("多智能体执行流")
-        _render_flow(trace)
+        with st.expander("多智能体执行流（耗时与 Token）"):
+            _render_flow(trace)
 
     with right, st.container(border=True):
         charts, detail, evidence = st.tabs(["图表", "明细数据", "依据"])
@@ -211,6 +215,10 @@ def _render_answer(config: Config, response: AssistantResponse) -> None:
             if analysis is not None and analysis.chart_spec:
                 st.plotly_chart(analysis.chart_spec, width="stretch")
                 st.caption(analysis.summary)
+            elif analysis is not None and len(analysis.rows) == 1:
+                value = analysis.metrics.get("结果") or str(analysis.rows[0][-1])
+                st.metric("查询结果", value)
+                st.caption("这是单个数值，没有可绘制的图表；口径与依据见其他标签页。")
             elif analysis is not None:
                 st.info(analysis.summary)
             else:

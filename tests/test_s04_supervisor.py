@@ -99,8 +99,27 @@ def test_query_path_runs_sql_then_analysis(hr_workspace):
     assert response.rows is not None and response.rows.row_count == 1
     assert response.analysis is not None
     assert "804,500" in response.answer
-    assert "关键数字" in response.answer
+    # A single-value answer must read as an answer, not as a field dump.
+    assert "total" not in response.answer
+    assert "关键数字" not in response.answer
+    assert response.answer.startswith("汇总结果为")
     assert model.roles[0] == "supervisor" and model.roles[1] == "sql"
+
+
+def test_single_value_answer_names_the_requested_period(hr_workspace):
+    """A scalar answer must restate the period instead of only printing a number."""
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS total FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "2018 年 1 月的月薪合计是多少", workspace=build.workspace, model=model, workspace_dir=config.workspace_dir
+    )
+    assert response.status == "ok"
+    assert response.answer.startswith("2018 年 1 月的汇总结果为")
+    assert "804,500" in response.answer
 
 
 def test_reject_path_never_reaches_sql(hr_workspace):

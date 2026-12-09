@@ -184,10 +184,30 @@ def answer_from_documents(model: Model | None, question: str, rag: RagContext) -
 
 
 def _facts_line(analysis: AnalysisResult | None) -> str:
+    """Only worth a line when several numbers were produced.
+
+    A single-value answer already says the number, and repeating it under
+    "关键数字" made the conclusion read like an internal status dump.
+    """
     if analysis is None or not analysis.metrics:
+        return ""
+    if len(analysis.rows) <= 1:
         return ""
     parts = [f"{key} {value}" for key, value in list(analysis.metrics.items())[:4]]
     return "关键数字：" + " · ".join(parts)
+
+
+PERIOD = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月|(\d{4})-(\d{1,2})(?!\d)")
+
+
+def _question_period(question: str) -> str:
+    """Echo the period the user asked about, so the answer names it explicitly."""
+    match = PERIOD.search(question)
+    if not match:
+        return ""
+    if match.group(1):
+        return f"{match.group(1)} 年 {int(match.group(2))} 月"
+    return f"{match.group(3)}-{int(match.group(4)):02d}"
 
 
 def _error_text(sql: SqlAgentResult | None) -> str:
@@ -317,6 +337,20 @@ def build_supervisor_graph(
             status = "error" if (sql_result is None or sql_result.status == "error") else "clarify"
         else:
             answer = analysis.summary
+            if len(analysis.rows) == 1 and analysis.metrics.get("结果"):
+                # A single scalar deserves a sentence, not a field dump: name the
+                # period the user asked about and never print the SQL alias.
+                # A row that carries a label ("2024-06") keeps its own summary,
+                # otherwise "which month is highest" would lose the month.
+                if len(analysis.rows[0]) > 1:
+                    answer = analysis.summary
+                else:
+                    value = analysis.metrics["结果"]
+                    period = _question_period(state.get("question", ""))
+                    if period:
+                        answer = f"{period}的汇总结果为 **{value}**。"
+                    else:
+                        answer = f"汇总结果为 **{value}**。"
             facts = _facts_line(analysis)
             if facts:
                 answer = f"{answer}\n\n{facts}"

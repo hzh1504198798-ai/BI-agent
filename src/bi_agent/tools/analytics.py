@@ -246,7 +246,7 @@ def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
     if dimension is not None and 2 <= len(frame) <= 60:
         return _contribution_bundle(frame, dimension, value_col)
 
-    return _table_bundle(frame, value_col)
+    return _table_bundle(frame, value_col, question)
 
 
 def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: str) -> AnalysisBundle:
@@ -349,21 +349,38 @@ def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) ->
     )
 
 
-def _table_bundle(frame: pd.DataFrame, value_col: str) -> AnalysisBundle:
+def _table_bundle(frame: pd.DataFrame, value_col: str, question: str = "") -> AnalysisBundle:
     values = [float(value) for value in frame[value_col].dropna()]
     total = sum(values)
     label_col = next(
         (column for column in frame.columns if not pd.api.types.is_numeric_dtype(frame[column])), None
     )
-    prefix = ""
-    if len(values) == 1 and label_col is not None and len(frame) == 1:
-        prefix = f"{frame.iloc[0][label_col]} · "
     if len(values) == 1:
-        summary = f"结果 {prefix}{value_col} 为 {fmt(values[0])}。"
+        # A single scalar is the whole answer: name the row when there is one, and
+        # never print the SQL alias, which reads like internal state.
+        prefix = ""
+        if label_col is not None and len(frame) == 1:
+            prefix = f"「{frame.iloc[0][label_col]}」"
+        summary = f"{prefix}结果为 {fmt(values[0])}。"
         allowed = values
-    else:
-        summary = f"查询返回 {len(frame):,} 行，{value_col} 合计 {fmt(total)}，平均 {fmt(total / len(values))}。"
-        allowed = values + [total, total / len(values), len(frame), len(values)]
+        source = "结果"
+        shown_columns = tuple(str(column) for column in frame.columns)
+        shown_rows = tuple(
+            tuple(str(value) for value in row) for row in frame.head(MAX_TABLE_ROWS).itertuples(index=False)
+        )
+        return AnalysisBundle(
+            "table",
+            summary,
+            columns=shown_columns,
+            rows=shown_rows,
+            metrics={source: fmt(values[0])},
+            verification=verify_numbers(summary, allowed),
+            chart_kind="",
+            chart_title="",
+        )
+
+    summary = f"查询返回 {len(frame):,} 行，{value_col} 合计 {fmt(total)}，平均 {fmt(total / len(values))}。"
+    allowed = values + [total, total / len(values), len(frame), len(values)]
     rows = tuple(
         tuple(str(value) for value in row) for row in frame.head(MAX_TABLE_ROWS).itertuples(index=False)
     )
