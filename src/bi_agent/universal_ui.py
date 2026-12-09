@@ -49,7 +49,7 @@ def _render_uploader(config: Config) -> None:
     with st.expander("上传数据集", expanded=not summaries):
         st.caption(
             "表格支持 CSV、TSV、XLSX（多工作表会拆成多张表）；文档支持 TXT、Markdown，用于回答制度与口径问题。"
-            "单次最多 48 个文件、总计 40 MB。"
+            "单文件上限 200 MB，单次最多 48 个文件、总计 400 MB，单表最多 100 万行。大文件导入会明显更慢。"
         )
         left, right = st.columns(2)
         with left:

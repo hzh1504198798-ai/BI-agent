@@ -1,0 +1,7 @@
+[server]
+# The loader accepts up to 200 MiB per file; allow a little headroom here so that
+# oversized uploads are rejected with our own message instead of Streamlit's.
+maxUploadSize = 250
+
+[theme]
+primaryColor = "#3456d4"

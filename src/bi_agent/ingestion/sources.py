@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
-MAX_FILE = 20 * 1024 * 1024
-MAX_UPLOAD = 40 * 1024 * 1024
-MAX_EXPANDED = 80 * 1024 * 1024
+MAX_FILE = 200 * 1024 * 1024
+MAX_UPLOAD = 400 * 1024 * 1024
+MAX_EXPANDED = 600 * 1024 * 1024
 MAX_FILES = 48
 
 TABULAR = {"csv", "tsv", "xlsx"}

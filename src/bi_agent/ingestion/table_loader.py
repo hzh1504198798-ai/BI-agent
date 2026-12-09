@@ -1,6 +1,9 @@
 """Turn uploaded CSV/TSV/Excel files into a typed SQLite workspace database.
 
-Design notes that matter for the rest of the system:
+The reader is streaming: each table is scanned once to infer types and counted,
+then scanned again to insert in batches. Nothing keeps the whole file in memory,
+so the file-size limits are bounded by the upload itself rather than by a row
+list. Design notes that matter for the rest of the system:
 
 * Column names keep Chinese characters but lose spaces and punctuation, so they
   are valid identifiers without quoting in most generated SQL.
@@ -34,9 +37,10 @@ from bi_agent.ingestion.sources import (
 )
 from bi_agent.state import TableProfile
 
-MAX_ROWS = 150_000
-MAX_COLUMNS = 128
+MAX_ROWS = 1_000_000
+MAX_COLUMNS = 256
 MAX_TABLES = 48
+INSERT_BATCH = 2_000
 
 INTEGRAL = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)$")
 DECIMAL = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
@@ -123,111 +127,40 @@ def _slug(text: str) -> str:
     return ascii_part[:24] or "data"
 
 
-def _read_csv(source: Source) -> list[list[str]]:
-    text = decode_bytes(source.data)
-    delimiter = "\t" if source.kind == "tsv" else ","
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
-    rows: list[list[str]] = []
-    try:
-        for number, row in enumerate(reader, start=1):
-            if number > MAX_ROWS + 2:
-                raise SourceError(f"{source.name} 超过 {MAX_ROWS:,} 行上限。")
-            rows.append([_cell(value) for value in row])
-    except csv.Error as exc:
-        raise SourceError(f"{source.name} 第 {reader.line_num} 行 CSV 格式无效。") from exc
-    return rows
+# ------------------------------------------------------------ type inference
 
 
-def _read_excel(source: Source) -> list[tuple[str, list[list[str]]]]:
-    from openpyxl import load_workbook
-    from openpyxl.utils.exceptions import InvalidFileException
-
-    try:
-        book = load_workbook(io.BytesIO(source.data), read_only=True, data_only=True, keep_links=False)
-    except (InvalidFileException, KeyError, OSError) as exc:
-        raise SourceError(f"{source.name} 无法作为 Excel 读取，请另存为 .xlsx 后重试。") from exc
-    sheets: list[tuple[str, list[list[str]]]] = []
-    try:
-        if len(book.worksheets) > MAX_TABLES:
-            raise SourceError(f"{source.name} 工作表数量超过 {MAX_TABLES} 个上限。")
-        for sheet in book.worksheets:
-            if sheet.max_column and sheet.max_column > MAX_COLUMNS:
-                raise SourceError(f"工作表 {sheet.title} 超过 {MAX_COLUMNS} 列上限。")
-            rows: list[list[str]] = []
-            for number, raw in enumerate(sheet.iter_rows(values_only=True), start=1):
-                if number > MAX_ROWS + 2:
-                    raise SourceError(f"{source.name}/{sheet.title} 超过 {MAX_ROWS:,} 行上限。")
-                rows.append([_cell(value) for value in raw])
-            sheets.append((f"{source.name} / {sheet.title}", rows))
-    finally:
-        book.close()
-    return sheets
-
-
-def _split(rows: list[list[str]], label: str) -> tuple[list[str], list[list[str]]]:
-    header: list[str] | None = None
-    data: list[list[str]] = []
-    for number, values in enumerate(rows, start=1):
-        if not any(values):
-            continue
-        if header is None:
-            while values and not values[-1]:
-                values.pop()
-            if len(values) > MAX_COLUMNS:
-                raise SourceError(f"{label} 表头超过 {MAX_COLUMNS} 列上限。")
-            if len(values) < 2:
-                raise SourceError(f"{label} 首行至少需要两个非空列名。")
-            header = values
-            continue
-        if len(values) < len(header):
-            values = values + [""] * (len(header) - len(values))
-        elif len(values) > len(header):
-            extra = values[len(header):]
-            if any(extra):
-                raise SourceError(f"{label} 第 {number} 行列数与表头不一致。")
-            values = values[: len(header)]
-        if len(data) >= MAX_ROWS:
-            raise SourceError(f"{label} 超过 {MAX_ROWS:,} 行上限。")
-        data.append(values)
-    if header is None:
-        raise SourceError(f"{label} 没有找到表头。")
-    if not any(header):
-        raise SourceError(f"{label} 表头为空。")
-    return header, data
-
-
-def infer_types(rows: list[list[str]], width: int) -> list[str]:
-    """One pass over the data; per-column flags degrade to text as needed."""
-    flags = [
+def _empty_flags(width: int) -> list[dict]:
+    return [
         {"seen": False, "integer": True, "decimal": True, "date": True, "leading_zero": False}
         for _ in range(width)
     ]
-    for values in rows:
-        active = False
-        for index in range(width):
-            flag = flags[index]
-            if not (flag["integer"] or flag["decimal"] or flag["date"]):
-                continue
-            text = values[index].strip()
-            if not text:
-                continue
-            flag["seen"] = True
-            active = True
-            if flag["integer"] or flag["decimal"]:
-                if not (INTEGRAL.fullmatch(text) or DECIMAL.fullmatch(text)):
-                    flag["integer"] = flag["decimal"] = False
-                else:
-                    if not DECIMAL.fullmatch(text):
-                        flag["decimal"] = False
-                    if not INTEGRAL.fullmatch(text):
-                        flag["integer"] = False
-                    elif LEADING_ZERO.fullmatch(text):
-                        flag["leading_zero"] = True
-            if flag["date"] and not _looks_like_date(text):
-                flag["date"] = False
-        if not active:
-            break
 
+
+def _observe(flags: list[dict], values: list[str]) -> None:
+    """Update per-column type flags from one row, without storing the row."""
+    for index, flag in enumerate(flags):
+        if not (flag["integer"] or flag["decimal"] or flag["date"]):
+            continue
+        text = values[index].strip()
+        if not text:
+            continue
+        flag["seen"] = True
+        if flag["integer"] or flag["decimal"]:
+            if not (INTEGRAL.fullmatch(text) or DECIMAL.fullmatch(text)):
+                flag["integer"] = flag["decimal"] = False
+            else:
+                if not DECIMAL.fullmatch(text):
+                    flag["decimal"] = False
+                if not INTEGRAL.fullmatch(text):
+                    flag["integer"] = False
+                elif LEADING_ZERO.fullmatch(text):
+                    flag["leading_zero"] = True
+        if flag["date"] and not _looks_like_date(text):
+            flag["date"] = False
+
+
+def _decide(flags: list[dict]) -> list[str]:
     kinds: list[str] = []
     for flag in flags:
         if not flag["seen"]:
@@ -245,6 +178,14 @@ def infer_types(rows: list[list[str]], width: int) -> list[str]:
     return kinds
 
 
+def infer_types(rows, width: int) -> list[str]:
+    """Whole-list variant kept for direct callers and tests."""
+    flags = _empty_flags(width)
+    for values in rows:
+        _observe(flags, values)
+    return _decide(flags)
+
+
 def _convert(value: str, kind: str):
     text = value.strip()
     if not text:
@@ -258,15 +199,130 @@ def _convert(value: str, kind: str):
     return text
 
 
-def _write_table(db: sqlite3.Connection, table_name: str, header: list[str], kinds: list[str], rows: list[list[str]]) -> None:
+# ---------------------------------------------------------------- row streams
+
+
+def _csv_rows(text: str, delimiter: str):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    for row in reader:
+        yield [_cell(value) for value in row]
+
+
+def _sheet_rows(book, title: str):
+    for row in book[title].iter_rows(values_only=True):
+        yield [_cell(value) for value in row]
+
+
+def _normalised(rows, label: str, max_rows: int):
+    """Yield ``(line, is_header, values)`` with width checks and the row cap."""
+    header_width: int | None = None
+    count = 0
+    for number, values in enumerate(rows, start=1):
+        if not any(values):
+            continue
+        if header_width is None:
+            while values and not values[-1]:
+                values.pop()
+            if len(values) > MAX_COLUMNS:
+                raise SourceError(f"{label} 表头超过 {MAX_COLUMNS} 列上限。")
+            if len(values) < 2:
+                raise SourceError(f"{label} 首行至少需要两个非空列名。")
+            header_width = len(values)
+            yield number, True, values
+            continue
+        if len(values) < header_width:
+            values = values + [""] * (header_width - len(values))
+        elif len(values) > header_width:
+            if any(values[header_width:]):
+                raise SourceError(f"{label} 第 {number} 行列数与表头不一致。")
+            values = values[:header_width]
+        count += 1
+        if count > max_rows:
+            raise SourceError(f"{label} 超过 {max_rows:,} 行上限。")
+        yield number, False, values
+
+
+def _scan(factory, label: str):
+    """First pass: header, inferred kinds and row count. No rows are kept."""
+    header: list[str] | None = None
+    original: list[str] = []
+    flags: list[dict] = []
+    count = 0
+    try:
+        for _, is_header, values in _normalised(factory(), label, MAX_ROWS):
+            if is_header:
+                original = list(values)
+                used: set[str] = set()
+                header = [normalise_column(name, index + 1, used) for index, name in enumerate(values)]
+                flags = _empty_flags(len(header))
+            else:
+                _observe(flags, values)
+                count += 1
+    except csv.Error as exc:
+        raise SourceError(f"{label} CSV 格式无效：{exc}") from exc
+    if header is None:
+        raise SourceError(f"{label} 没有找到表头。")
+    return header, original, _decide(flags), count
+
+
+def _create(db: sqlite3.Connection, table_name: str, header: list[str], kinds: list[str]) -> None:
     columns = ", ".join(f"{quote_ident(name)} {DECLARED[kind]}" for name, kind in zip(header, kinds))
     db.execute(f"CREATE TABLE {quote_ident(table_name)} ({columns})")
-    placeholders = ", ".join("?" for _ in header)
-    payload = [
-        tuple(_convert(value, kind) for value, kind in zip(values, kinds))
-        for values in rows
-    ]
-    db.executemany(f"INSERT INTO {quote_ident(table_name)} VALUES ({placeholders})", payload)
+
+
+def _insert(db: sqlite3.Connection, table_name: str, factory, width: int, kinds: list[str], label: str) -> None:
+    """Second pass: convert and insert in batches."""
+    placeholders = ", ".join("?" for _ in range(width))
+    statement = f"INSERT INTO {quote_ident(table_name)} VALUES ({placeholders})"
+    batch: list[tuple] = []
+    try:
+        for number, is_header, values in _normalised(factory(), label, MAX_ROWS):
+            if is_header:
+                continue
+            try:
+                batch.append(tuple(_convert(value, kind) for value, kind in zip(values, kinds)))
+            except ValueError as exc:
+                raise SourceError(f"{label} 第 {number} 行的数值无法解析：{exc}") from exc
+            if len(batch) >= INSERT_BATCH:
+                db.executemany(statement, batch)
+                batch.clear()
+        if batch:
+            db.executemany(statement, batch)
+    except csv.Error as exc:
+        raise SourceError(f"{label} CSV 格式无效：{exc}") from exc
+
+
+# ------------------------------------------------------------------ providers
+
+
+def _csv_provider(source: Source) -> list[tuple[str, object]]:
+    text = decode_bytes(source.data)
+    delimiter = "\t" if source.kind == "tsv" else ","
+    return [(source.name, lambda: _csv_rows(text, delimiter))]
+
+
+def _excel_providers(source: Source):
+    from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+
+    try:
+        book = load_workbook(io.BytesIO(source.data), read_only=True, data_only=True, keep_links=False)
+    except (InvalidFileException, KeyError, OSError) as exc:
+        raise SourceError(f"{source.name} 无法作为 Excel 读取，请另存为 .xlsx 后重试。") from exc
+    if len(book.worksheets) > MAX_TABLES:
+        book.close()
+        raise SourceError(f"{source.name} 工作表数量超过 {MAX_TABLES} 个上限。")
+    providers = []
+    for sheet in book.worksheets:
+        if sheet.max_column and sheet.max_column > MAX_COLUMNS:
+            book.close()
+            raise SourceError(f"工作表 {sheet.title} 超过 {MAX_COLUMNS} 列上限。")
+        title = sheet.title
+        providers.append((f"{source.name} / {title}", lambda title=title: _sheet_rows(book, title)))
+    return book, providers
+
+
+# --------------------------------------------------------------------- schema
 
 
 def _schema(db: sqlite3.Connection) -> None:
@@ -307,55 +363,61 @@ def ingest_tabular_files(sources, db_path: Path, *, require_tables: bool = True)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=db_path.parent, prefix=".ingest-") as scratch:
         staged = Path(scratch) / "workspace.db"
+        skipped: list[str] = []
+        used_tables: set[str] = set()
         with closing(sqlite3.connect(staged)) as db:
             _schema(db)
-        with closing(sqlite3.connect(staged)) as db:
-            used_tables: set[str] = set()
-            skipped: list[str] = []
             for source in tabular:
-                groups = _read_excel(source) if source.kind == "xlsx" else [(source.name, _read_csv(source))]
-                for label, raw_rows in groups:
-                    if len(used_tables) >= MAX_TABLES:
-                        skipped.append(f"已跳过 {label}。单次最多导入 {MAX_TABLES} 张表。")
-                        continue
-                    try:
-                        header, rows = _split(list(raw_rows), label)
-                    except SourceError as exc:
-                        skipped.append(str(exc))
-                        continue
-                    if not rows:
-                        skipped.append(f"已跳过 {label}。只有表头没有数据行。")
-                        continue
-                    original = header
-                    used_columns: set[str] = set()
-                    header = [normalise_column(name, index + 1, used_columns) for index, name in enumerate(header)]
-                    kinds = infer_types(rows, len(header))
-                    table_name = f"t{len(used_tables) + 1}_{_slug(Path(label.split(' / ')[0]).stem)}"
-                    while table_name.casefold() in used_tables:
-                        table_name += "_x"
-                    _write_table(db, table_name, header, kinds, rows)
-                    db.execute(
-                        "INSERT INTO _bi_tables VALUES (?, ?, ?, ?, ?)",
-                        (
-                            table_name,
-                            label,
-                            json.dumps(original, ensure_ascii=False),
-                            json.dumps(
-                                [
-                                    {
-                                        "name": name,
-                                        "original": source_name,
-                                        "declared_type": DECLARED[kind],
-                                        "kind": kind,
-                                    }
-                                    for name, source_name, kind in zip(header, original, kinds)
-                                ],
-                                ensure_ascii=False,
+                book = None
+                try:
+                    if source.kind == "xlsx":
+                        book, providers = _excel_providers(source)
+                    else:
+                        providers = _csv_provider(source)
+                    for label, factory in providers:
+                        if len(used_tables) >= MAX_TABLES:
+                            skipped.append(f"已跳过 {label}。单次最多导入 {MAX_TABLES} 张表。")
+                            continue
+                        try:
+                            header, original, kinds, count = _scan(factory, label)
+                        except SourceError as exc:
+                            skipped.append(str(exc))
+                            continue
+                        if not count:
+                            skipped.append(f"已跳过 {label}。只有表头没有数据行。")
+                            continue
+                        table_name = f"t{len(used_tables) + 1}_{_slug(Path(label.split(' / ')[0]).stem)}"
+                        while table_name.casefold() in used_tables:
+                            table_name += "_x"
+                        _create(db, table_name, header, kinds)
+                        _insert(db, table_name, factory, len(header), kinds, label)
+                        db.execute(
+                            "INSERT INTO _bi_tables VALUES (?, ?, ?, ?, ?)",
+                            (
+                                table_name,
+                                label,
+                                json.dumps(original, ensure_ascii=False),
+                                json.dumps(
+                                    [
+                                        {
+                                            "name": name,
+                                            "original": source_name,
+                                            "declared_type": DECLARED[kind],
+                                            "kind": kind,
+                                        }
+                                        for name, source_name, kind in zip(header, original, kinds)
+                                    ],
+                                    ensure_ascii=False,
+                                ),
+                                count,
                             ),
-                            len(rows),
-                        ),
-                    )
-                    used_tables.add(table_name.casefold())
+                        )
+                        used_tables.add(table_name.casefold())
+                except SourceError as exc:
+                    skipped.append(str(exc))
+                finally:
+                    if book is not None:
+                        book.close()
             db.commit()
             if not used_tables and require_tables:
                 raise SourceError("没有成功导入任何表格。" + " ".join(skipped))
