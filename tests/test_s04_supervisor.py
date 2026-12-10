@@ -328,6 +328,45 @@ def test_a_range_question_names_the_whole_range(hr_workspace):
     assert "2017 年 8 月的汇总结果" not in response.answer
 
 
+def test_a_missing_subject_is_refused_with_the_schema(hr_workspace):
+    """No stock data means an honest refusal naming the reason, not empty advice."""
+    config, build = hr_workspace
+    model = RoutedModel(plan={"intent": "advise"})
+    response = run_assistant(
+        "公司库存周转该怎么办",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "clarify"
+    assert "「库存」" in response.answer
+    assert "没有" in response.answer
+    assert "当前工作区覆盖" in response.answer
+    assert model.roles == ["supervisor"]  # never reached SQL
+
+
+def test_a_present_subject_is_not_blocked(hr_workspace):
+    config, build = hr_workspace
+    employees = table_with(build, "monthly_salary")
+    model = RoutedModel(
+        plan={"intent": "query"},
+        sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS total FROM "{employees}"'},
+    )
+    response = run_assistant(
+        "员工月薪合计是多少",
+        workspace=build.workspace,
+        model=model,
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "ok"
+    assert "804,500" in response.answer
+
+
+def test_budget_questions_do_not_enter_the_sales_playbook():
+    assert heuristic_plan("2018年度支出超预算该怎么办").intent != "advise"
+    assert heuristic_plan("销售额怎么提升").intent == "advise"
+
+
 def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "query"})

@@ -19,6 +19,7 @@ from bi_agent.advice import retrieve_sales_advice
 from bi_agent.agents.analyst_agent import AnalystResult, run_analyst
 from bi_agent.agents.sql_agent import SqlAgentResult, run_sql_agent
 from bi_agent.memory import MetricMemory, detect_terms, extract_measure, load, save
+from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
 from bi_agent.rag.retriever import retrieve_rag_context
 from bi_agent.skills import run_health_skill, run_metric_skill
@@ -43,6 +44,24 @@ CHANGE_HINTS = re.compile(
 ADVICE_HINTS = re.compile(r"提升|提高|增长|改善|优化|怎么办|如何增加|建议|措施|办法|方案|策略|怎么做")
 ATTRIBUTION_HINTS = re.compile(r"为什么|为何|原因|归因|驱动|拖累|拉动|怎么造成|什么导致")
 DATA_CONTEXT = re.compile(r"趋势|变化|环比|同比|各月|逐月|按|分别")
+
+# The bundled playbook only covers sales operations. "怎么办" alone must not send
+# a budget question into it.
+PLAYBOOK_TOPICS = re.compile(r"销售|销量|客单|转化|复购|库存|流量|毛利|营收|营业额|成交")
+
+# Business subjects that a dataset may or may not contain. Used to refuse honestly
+# instead of returning "no matching advice" when the columns simply do not exist.
+DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
+    "预算": ("预算", "budget"),
+    "支出": ("支出", "费用", "开销", "expense", "spend"),
+    "成本": ("成本", "cost"),
+    "库存": ("库存", "stock", "inventory"),
+    "退款": ("退款", "refund", "return"),
+    "评价": ("评价", "评分", "review", "score"),
+    "物流": ("物流", "运费", "freight", "shipping"),
+    "供应商": ("供应商", "supplier", "seller"),
+    "员工": ("员工", "employee", "staff"),
+}
 
 
 class Model(Protocol):
@@ -74,6 +93,7 @@ class SupervisorState(TypedDict, total=False):
     metric_notes: dict[str, str]
     mcp_tool: str
     mcp_arguments: dict
+    grounding_error: str
     sql_result: SqlAgentResult
     analyst_result: AnalystResult
     attribution_result: AnalystResult
@@ -163,8 +183,8 @@ def heuristic_plan(question: str) -> SupervisorPlan:
         return SupervisorPlan(intent="metrics", rationale="口径类关键词")
     if WRITE_HINTS.search(question):
         return SupervisorPlan(intent="reject", rationale="写操作关键词")
-    if ADVICE_HINTS.search(question):
-        return SupervisorPlan(intent="advise", rationale="建议类关键词")
+    if ADVICE_HINTS.search(question) and PLAYBOOK_TOPICS.search(question):
+        return SupervisorPlan(intent="advise", rationale="建议类关键词 + 销售主题")
     if OPEN_HINTS.search(question):
         return SupervisorPlan(intent="analysis", rationale="开放统计关键词")
     if CHANGE_HINTS.search(question):
@@ -310,6 +330,54 @@ def _metric_line(notes: dict[str, str]) -> str:
     return "口径：" + "；".join(parts)
 
 
+def _schema_columns(db_path: Path) -> set[str]:
+    try:
+        profiles = read_profiles(db_path)
+    except Exception:
+        return set()
+    columns: set[str] = set()
+    for table in profiles:
+        columns.update(column.name.casefold() for column in table.columns)
+        columns.add((table.source or table.table_name).casefold())
+    return columns
+
+
+def missing_domains(question: str, db_path: Path) -> list[str]:
+    """Subjects the question asks about that this dataset has no column for."""
+    columns = _schema_columns(db_path)
+    if not columns:
+        return []
+    missing: list[str] = []
+    for domain, hints in DOMAIN_HINTS.items():
+        if domain not in question:
+            continue
+        if not any(hint in column for column in columns for hint in hints):
+            missing.append(domain)
+    return missing
+
+
+def grounding_message(missing: list[str], db_path: Path) -> str:
+    """Explain a refusal with the data itself, never with the prompt library."""
+    try:
+        profiles = read_profiles(db_path)
+    except Exception:
+        profiles = []
+    wanted = "、".join(f"「{item}」" for item in missing)
+    tables = "、".join((table.source or table.table_name).split("/")[-1] for table in profiles[:6])
+    message = f"这个数据集没有{wanted}相关的字段，所以无法计算或给出建议。"
+    if tables:
+        message += f"\n\n当前工作区覆盖：{tables}（共 {len(profiles)} 张表）。"
+    measures = [
+        column.name
+        for table in profiles
+        for column in table.columns
+        if (column.logical_type or "") in {"integer", "number"} and not column.name.casefold().endswith("id")
+    ][:8]
+    if measures:
+        message += f"\n可分析的数值字段包括：{'、'.join(measures)}。"
+    return message
+
+
 def _advice_answer(question: str) -> tuple[str, str]:
     """Compose playbook cards into an actionable answer.
 
@@ -364,6 +432,16 @@ def build_supervisor_graph(
             intent=plan.intent, source=source, elapsed_ms=round((time.monotonic() - started) * 1000),
         )
         rewrite = plan.question.strip() or state["question"]
+        db_path = Path(state["db_path"])
+        grounded = ""
+        if plan.intent in {"query", "analysis", "advise"}:
+            absent = missing_domains(original, db_path)
+            if absent:
+                grounded = grounding_message(absent, db_path)
+                record_event(
+                    trace_path, state.get("trace_id", ""), "supervisor_grounding",
+                    status="missing", domains=absent,
+                )
         return {
             "plan": plan,
             "intent": plan.intent,
@@ -373,6 +451,7 @@ def build_supervisor_graph(
             "attribution": needs_attribution(original) or needs_attribution(rewrite),
             "mcp_tool": plan.tool.strip(),
             "mcp_arguments": dict(plan.arguments or {}),
+            "grounding_error": grounded,
         }
 
     def mcp_node(state: SupervisorState) -> dict:
@@ -546,7 +625,11 @@ def build_supervisor_graph(
         analysis = (state.get("analyst_result") or AnalystResult("error", None, "deterministic")).analysis
         sql_result = state.get("sql_result")
 
-        if intent == "reject":
+        if state.get("grounding_error"):
+            # Answer the question about the data, not about the absence of a skill.
+            answer = state["grounding_error"]
+            status = "clarify"
+        elif intent == "reject":
             answer = "该分析服务只支持只读查询，无法修改、删除或发布任何数据。"
             status = "rejected"
         elif intent == "clarify":
@@ -607,6 +690,8 @@ def build_supervisor_graph(
 
     def route_classify(state: SupervisorState) -> str:
         intent = state.get("intent")
+        if state.get("grounding_error"):
+            return "synthesize"
         if intent == "documents":
             return "documents"
         if intent == "health":
