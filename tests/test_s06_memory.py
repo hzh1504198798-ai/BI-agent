@@ -57,6 +57,29 @@ def test_detect_terms_matches_synonyms():
     assert detect_terms("今天天气不错") == []
 
 
+def test_filter_is_part_of_the_definition(tmp_path):
+    db = _db(tmp_path)
+    save(db, MetricMemory("销售额", "SUM(price)", source="user", filter="order_status = 'delivered'"))
+    stored = load(db)["销售额"]
+    assert stored.filter == "order_status = 'delivered'"
+    assert stored.describe() == "销售额 = SUM(price) WHERE order_status = 'delivered'"
+    assert stored.hint == "SUM(price) WHERE order_status = 'delivered'"
+
+
+def test_extract_filter_ignores_dates_and_returns_adoption_candidates():
+    from bi_agent.memory import extract_filter
+
+    sql = (
+        "SELECT SUM(i.price) FROM items i JOIN orders o ON o.order_id = i.order_id "
+        "WHERE substr(o.order_purchase_timestamp, 1, 7) BETWEEN '2017-08' AND '2018-01' "
+        "AND o.order_status = 'delivered'"
+    )
+    # Only the status survives; the date range belongs to one question.
+    assert extract_filter(sql) == "order_status = 'delivered'"
+    assert extract_filter("SELECT SUM(price) FROM t") == ""
+    assert extract_filter("not sql") == ""
+
+
 def test_hint_text_is_readable():
     text = hint_text(
         {"销售额": MetricMemory("销售额", "SUM(price)"), "订单量": MetricMemory("订单量", "COUNT(*)")}

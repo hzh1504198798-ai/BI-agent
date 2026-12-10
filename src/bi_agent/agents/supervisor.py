@@ -503,7 +503,7 @@ def build_supervisor_graph(
         db_path = Path(state["db_path"])
         terms = detect_terms(sql_question)
         remembered = load(db_path)
-        hints = {term: remembered[term].expression for term in terms if term in remembered}
+        hints = {term: remembered[term].hint for term in terms if term in remembered}
         if hints:
             record_event(
                 trace_path, state.get("trace_id", ""), "supervisor_memory",
@@ -543,6 +543,8 @@ def build_supervisor_graph(
                             expression=expression,
                             source="auto",
                             version=(existing.version + 1) if existing else 1,
+                            # Keep a filter the user already pinned.
+                            filter=existing.filter if existing else "",
                         ),
                     )
                     learned[term] = expression

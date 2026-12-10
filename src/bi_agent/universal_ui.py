@@ -14,7 +14,13 @@ import streamlit as st
 
 from bi_agent.agents.supervisor import AssistantResponse, run_assistant
 from bi_agent.ingestion.sources import SourceError
-from bi_agent.memory import MetricMemory, forget as forget_metric, load as load_metrics, save as save_metric
+from bi_agent.memory import (
+    MetricMemory,
+    extract_filter,
+    forget as forget_metric,
+    load as load_metrics,
+    save as save_metric,
+)
 from bi_agent.models import Config, DeepSeekModel, ModelError
 from bi_agent.rag.embedding import prepare_embedder
 from bi_agent.skills import audit_workspace
@@ -372,22 +378,43 @@ def _render_memory_panel(workspace: WorkspaceSummary) -> None:
     remembered = load_metrics(db_path)
     st.markdown("**指标口径（记忆）**")
     if remembered:
-        for term, metric in remembered.items():
+        for metric in remembered.values():
             origin = "人工" if metric.source == "user" else "自动"
-            st.caption(f"{term} = {metric.expression} · {origin} · v{metric.version}")
+            st.caption(f"{metric.describe()} · {origin} · v{metric.version}")
     else:
         st.caption("还没有记住的口径。问一次带指标的问题，之后会固定复用同一个算法。")
+
+    last = st.session_state.get("universal_answer")
+    suggested = extract_filter(getattr(last, "sql", "") or "") if last is not None else ""
+    if suggested:
+        st.caption(f"上次查询带了过滤：{suggested}（想固定就填到下面）")
+
     term = st.text_input("指标名", key=f"metric_term_{workspace.workspace_id}", max_chars=20)
     expression = st.text_input(
         "算法", key=f"metric_expr_{workspace.workspace_id}", max_chars=120,
         placeholder="例如 SUM(price)",
+    )
+    filter_text = st.text_input(
+        "过滤条件（可选）",
+        key=f"metric_filter_{workspace.workspace_id}",
+        max_chars=160,
+        placeholder=suggested or "例如 order_status = 'delivered'",
+        help="写在这里的条件会跟着口径一起注入后续查询，例如只统计已送达订单。",
     )
     columns = st.columns(2)
     if columns[0].button("记住口径", key="save_metric"):
         if not term.strip() or not expression.strip():
             st.warning("指标名和算法都要填。")
         else:
-            save_metric(db_path, MetricMemory(term.strip(), expression.strip(), source="user"))
+            save_metric(
+                db_path,
+                MetricMemory(
+                    term=term.strip(),
+                    expression=expression.strip(),
+                    source="user",
+                    filter=filter_text.strip(),
+                ),
+            )
             st.toast("已记住，人工口径不会被自动覆盖")
             st.rerun()
     if columns[1].button("清除全部", key="clear_metrics", disabled=not remembered):

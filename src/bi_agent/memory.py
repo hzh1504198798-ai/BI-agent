@@ -7,6 +7,7 @@ into every later query plan. A user edit always wins over automatic capture.
 """
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -32,9 +33,19 @@ class MetricMemory:
     expression: str
     source: str = "auto"     # auto | user
     version: int = 1
+    filter: str = ""         # e.g. "order_status = 'delivered'"
 
     def describe(self) -> str:
+        if self.filter:
+            return f"{self.term} = {self.expression} WHERE {self.filter}"
         return f"{self.term} = {self.expression}"
+
+    @property
+    def hint(self) -> str:
+        """The definition without the term, ready to paste into a prompt."""
+        if self.filter:
+            return f"{self.expression} WHERE {self.filter}"
+        return self.expression
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -59,6 +70,7 @@ def load(db_path: Path) -> dict[str, MetricMemory]:
                 expression=str(data.get("expression", "")),
                 source=str(data.get("source", "auto")),
                 version=int(data.get("version", 1)),
+                filter=str(data.get("filter", "")),
             )
         except (TypeError, ValueError):
             continue
@@ -152,7 +164,39 @@ def extract_measure(sql: str, term: str) -> str | None:
 
 
 def hint_text(memory: dict[str, MetricMemory]) -> str:
-    if not memory:
+    return "；".join(metric.describe() for metric in memory.values())
+
+
+DATE_LIKE = re.compile(r"date|time|_at$|timestamp", re.IGNORECASE)
+DATE_VALUE = re.compile(r"^\d{4}[-/]\d{1,2}")
+
+
+def extract_filter(sql: str, question: str = "") -> str:
+    """Find a status-like filter the model applied, as an adoption suggestion.
+
+    This is deliberately never applied automatically: "已送达" in the question and
+    ``delivered`` in the SQL cannot be matched reliably, so a silent pin would be
+    guessing. The caller offers it to the user as one click instead.
+
+    Date predicates are always question-specific and never returned.
+    """
+    if not sql or not sql.strip():
         return ""
-    parts = [f"{metric.term} = {metric.expression}" for metric in memory.values()]
-    return "；".join(parts)
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+    except Exception:
+        return ""
+    where = tree.find(exp.Where)
+    if where is None:
+        return ""
+    predicates: list[str] = []
+    for node in where.this.find_all(exp.EQ):
+        left, right = node.left, node.right
+        if not isinstance(left, exp.Column) or not isinstance(right, exp.Literal):
+            continue
+        column = left.name
+        value = str(right.this)
+        if DATE_LIKE.search(column) or DATE_VALUE.match(value) or not value:
+            continue
+        predicates.append(f"{column} = '{value}'")
+    return " AND ".join(predicates)
