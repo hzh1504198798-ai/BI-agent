@@ -19,6 +19,7 @@ from bi_agent.models import Config, DeepSeekModel, ModelError
 from bi_agent.rag.embedding import prepare_embedder
 from bi_agent.skills import audit_workspace
 from bi_agent.telemetry import export_trace_summary
+from bi_agent.tools.mcp_client import available_tools
 from bi_agent.workspaces import (
     WorkspaceSummary,
     create_workspace,
@@ -122,6 +123,7 @@ def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> Worksp
             st.divider()
         if not summaries:
             st.caption("还没有工作区。")
+            _render_mcp_tools()
             return None
 
         ids = [item.workspace_id for item in summaries]
@@ -143,7 +145,24 @@ def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> Worksp
             st.caption(f"索引 {selected.index_status} · 向量 {selected.embedding_backend or 'local'}")
         with st.expander("管理当前工作区"):
             _render_workspace_actions(config, selected)
+        _render_mcp_tools()
         return selected
+
+
+def _render_mcp_tools() -> None:
+    """External tools discovered over MCP; the list is cached for a few minutes."""
+    try:
+        tools = available_tools()
+    except Exception as exc:  # an unreachable server must not break the page
+        with st.expander("外部工具（MCP）"):
+            st.caption(f"发现失败：{exc}")
+        return
+    if not tools:
+        return
+    with st.expander(f"外部工具（MCP）· {len(tools)} 个"):
+        for tool in tools:
+            st.caption(f"{tool.name} · {tool.description}")
+        st.caption("问「把 100 美元折算成人民币」这类问题时会被路由到外部工具。")
 
 
 def _render_workspace_header(workspace: WorkspaceSummary) -> None:

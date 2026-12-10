@@ -136,6 +136,11 @@ DeepSeek 没有 embedding 接口，因此向量检索依赖第三方。项目实
   - `数据体检`：读建库时的结构剖析，报告高缺失列、文本列存数字、时间覆盖、可关联线索，并**建议指标口径**；
     页面上的「采用」按钮会把它写进记忆。问「这个数据质量怎么样」也会走这条技能。
   - `口径核对`：列出当前工作区记住的每个指标及其来源（人工 / 自动）。
+- **MCP 外部工具**：`.mcp.json` 声明 server，运行时通过 stdio 完成 `initialize → tools/list → tools/call`，
+  工具会被自动发现并可由 Supervisor 路由。仓库自带一个只读示例 server
+  （`scripts/mcp_datasource.py`：列目录、读 CSV 前几行、离线汇率折算），可直接问
+  「把 100 美元折算成人民币」验证。**写类工具默认拒绝**（名称匹配 write/delete/drop… 或 server 未标
+  `read_only` 时），以免绕过 SQL 的只读护栏。
 - `.env`、`data/raw/`、`data/workspaces/`、`artifacts/` 都在忽略规则内。
 
 ## 已知限制
