@@ -1,7 +1,6 @@
-"""Runtime configuration for both the Olist baseline and universal workspaces.
+"""运行配置：同时服务于电商 BI 基线与通用工作台。
 
-All secrets are read from the environment or a local ``.env`` file. Nothing is
-hardcoded, and ``.env`` is ignored by git.
+所有路径与环境变量都在这里集中读取，其他模块不再各自读环境变量。
 """
 
 import os
@@ -16,7 +15,7 @@ EMBEDDING_BACKENDS = ("auto", "dashscope", "local")
 
 @dataclass(frozen=True)
 class Config:
-    """Everything the application needs to reach data, models and indexes."""
+    """应用运行所需的全部配置：数据目录、模型、索引与追踪。"""
 
     db_path: Path
     trace_path: Path

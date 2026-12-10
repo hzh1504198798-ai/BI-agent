@@ -1,17 +1,7 @@
-"""Turn uploaded CSV/TSV/Excel files into a typed SQLite workspace database.
+"""把上传的 CSV / TSV / Excel 文件变成一个带类型的 SQLite 工作区数据库。
 
-The reader is streaming: each table is scanned once to infer types and counted,
-then scanned again to insert in batches. Nothing keeps the whole file in memory,
-so the file-size limits are bounded by the upload itself rather than by a row
-list. Design notes that matter for the rest of the system:
-
-* Column names keep Chinese characters but lose spaces and punctuation, so they
-  are valid identifiers without quoting in most generated SQL.
-* Values are typed (INTEGER/REAL/TEXT) rather than dumped as text, otherwise
-  ``SUM`` in model-generated SQL would silently fail.
-* Dates are normalised to ISO text so ``substr(col, 1, 7)`` yields a month.
-* Identifier-like columns with leading zeros stay TEXT, so codes such as
-  ``00123`` are not destroyed by integer coercion.
+采用「两遍读取」：第一遍只看表头、推断类型、数行数，不把数据放进内存；
+第二遍按推断结果分批写入。这样百万行文件也不会撑爆内存。
 """
 
 import csv
@@ -84,10 +74,12 @@ def _cell(value) -> str:
 
 
 def _normalise_date(text: str) -> str | None:
-    """ISO text for day-precision dates, ``YYYY-MM`` for month-only values.
+    """日期归一化：能确定到日的统一成 ISO 文本，只有月份的保留 ``YYYY-MM``。
 
-    Keeping month granularity matters: a column named 月份 becomes ``2024-02``,
-    so both ``substr(col, 1, 7)`` and the natural ``col = '2024-02'`` work.
+    参数：
+        text: 原始单元格文本。
+    返回：
+        归一化后的日期文本；无法识别时返回原始文本。
     """
     try:
         return datetime.fromisoformat(text).isoformat(sep=" ", timespec="seconds")
@@ -111,7 +103,15 @@ def _looks_like_date(text: str) -> bool:
 
 
 def normalise_column(name: str, index: int, used: set[str]) -> str:
-    """Keep CJK and word characters; drop separators and punctuation."""
+    """清洗列名：保留中日韩文字与字母数字，丢掉分隔符和标点。
+
+    参数：
+        name: 原始列名。
+        index: 列序号，用于生成兜底列名。
+        used: 已占用的列名集合（去重用）。
+    返回：
+        可用作 SQL 标识符的列名。
+    """
     text = re.sub(r"[\s\-/\\\.]+", "_", str(name).strip())
     text = re.sub(r"[^\w\u3400-\u9fff]+", "", text).strip("_")
     if not text:
@@ -133,7 +133,7 @@ def _slug(text: str) -> str:
     return ascii_part[:24] or "data"
 
 
-# ------------------------------------------------------------ type inference
+# ------------------------------------------------------ 类型推断
 
 
 def _empty_flags(width: int) -> list[dict]:
@@ -144,7 +144,14 @@ def _empty_flags(width: int) -> list[dict]:
 
 
 def _observe(flags: list[dict], values: list[str]) -> None:
-    """Update per-column type flags from one row, without storing the row."""
+    """用一行数据更新各列的类型标记，不保存该行。
+
+    参数：
+        flags: 每列的累积标记。
+        values: 当前行。
+    返回：
+        None。
+    """
     for index, flag in enumerate(flags):
         if not (flag["integer"] or flag["decimal"] or flag["date"]):
             continue
@@ -185,7 +192,14 @@ def _decide(flags: list[dict]) -> list[str]:
 
 
 def infer_types(rows, width: int) -> list[str]:
-    """Whole-list variant kept for direct callers and tests."""
+    """整表版本的推断函数，留给直接调用与测试使用。
+
+    参数：
+        rows: 全部数据行。
+        width: 列数。
+    返回：
+        每列的类型列表。
+    """
     flags = _empty_flags(width)
     for values in rows:
         _observe(flags, values)
@@ -205,7 +219,7 @@ def _convert(value: str, kind: str):
     return text
 
 
-# ---------------------------------------------------------------- row streams
+# ------------------------------------------------------ 分行读取
 
 
 def _csv_rows(text: str, delimiter: str):
@@ -220,7 +234,15 @@ def _sheet_rows(book, title: str):
 
 
 def _normalised(rows, label: str, max_rows: int):
-    """Yield ``(line, is_header, values)`` with width checks and the row cap."""
+    """逐行产出 ``(行号, 是否表头, 取值)``，同时做列数校验与读数上限。
+
+    参数：
+        rows: 行迭代器工厂。
+        label: 出错时提示用的文件标识。
+        max_rows: 最多读取的行数。
+    返回：
+        生成器，逐行产出元组。
+    """
     header_width: int | None = None
     count = 0
     for number, values in enumerate(rows, start=1):
@@ -249,7 +271,14 @@ def _normalised(rows, label: str, max_rows: int):
 
 
 def _scan(factory, label: str):
-    """First pass: header, inferred kinds and row count. No rows are kept."""
+    """第一遍：读表头、推断列类型、统计行数，不保留数据行。
+
+    参数：
+        factory: 返回行迭代器的工厂。
+        label: 文件标识。
+    返回：
+        (表头, 类型, 行数)。
+    """
     header: list[str] | None = None
     original: list[str] = []
     flags: list[dict] = []
@@ -277,7 +306,18 @@ def _create(db: sqlite3.Connection, table_name: str, header: list[str], kinds: l
 
 
 def _insert(db: sqlite3.Connection, table_name: str, factory, width: int, kinds: list[str], label: str) -> None:
-    """Second pass: convert and insert in batches."""
+    """第二遍：转换并分批插入数据。
+
+    参数：
+        db: 数据库连接。
+        table_name: 目标表名。
+        factory: 行迭代器工厂。
+        width: 列数。
+        kinds: 列类型。
+        label: 文件标识。
+    返回：
+        None。
+    """
     placeholders = ", ".join("?" for _ in range(width))
     statement = f"INSERT INTO {quote_ident(table_name)} VALUES ({placeholders})"
     batch: list[tuple] = []
@@ -298,7 +338,7 @@ def _insert(db: sqlite3.Connection, table_name: str, factory, width: int, kinds:
         raise SourceError(f"{label} CSV 格式无效：{exc}") from exc
 
 
-# ------------------------------------------------------------------ providers
+# ------------------------------------------------------ 数据源适配
 
 
 def _csv_provider(source: Source) -> list[tuple[str, object]]:
@@ -328,7 +368,7 @@ def _excel_providers(source: Source):
     return book, providers
 
 
-# --------------------------------------------------------------------- schema
+# ------------------------------------------------------ 建表
 
 
 def _schema(db: sqlite3.Connection) -> None:
@@ -356,7 +396,15 @@ def _schema(db: sqlite3.Connection) -> None:
 
 
 def ingest_tabular_files(sources, db_path: Path, *, require_tables: bool = True) -> IngestResult:
-    """Read every tabular source and rebuild ``db_path`` atomically."""
+    """读取全部表格源，并原子地重建目标数据库。
+
+    参数：
+        sources: 上传文件列表。
+        db_path: 目标数据库路径。
+        require_tables: 是否要求至少建成一张表。
+    返回：
+        IngestResult，含表结构剖析、提示信息与跳过原因。
+    """
     db_path = Path(db_path)
     notices: list[str] = []
     provided = normalise_sources(sources)

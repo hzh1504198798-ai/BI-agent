@@ -1,4 +1,4 @@
-"""Low-level tool layer: SQL guard, deterministic analytics and the sandbox."""
+"""底层工具层：只读 SQL 护栏、确定性统计分析，以及 MCP 外部工具客户端。"""
 
 from bi_agent.tools.analytics import (
     AnalysisBundle,

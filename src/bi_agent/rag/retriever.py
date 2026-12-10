@@ -1,9 +1,7 @@
-"""Semantic retrieval with a keyword fallback.
+"""语义检索，并带关键词兜底。
 
-Vector search is the preferred path. If Chroma is missing, was never built, or
-the embedding provider degraded mid-flight, retrieval still works by ranking the
-persisted profiles and passages locally - the agent must never fail merely
-because the index is unavailable.
+向量检索失败或未建索引时，退化为关键词重叠打分，
+保证「答不上来」不是因为检索层挂了。
 """
 
 import math
@@ -39,7 +37,14 @@ def terms_of(text: str) -> set[str]:
 
 
 def _keyword_scores(query_terms: set[str], items: list[tuple[str, str]]) -> list[tuple[str, float]]:
-    """Overlap score normalised by document length, so long tables do not win."""
+    """按文档长度归一化的词重叠打分，避免长表仅因为字多就胜出。
+
+    参数：
+        query_terms: 查询词集合。
+        items: 待打分的文本。
+    返回：
+        分数列表。
+    """
     if not query_terms:
         return []
     scored: list[tuple[str, float]] = []
@@ -101,7 +106,17 @@ def retrieve_rag_context(
     top_k_doc: int = 4,
     allow_vector: bool = True,
 ) -> RagContext:
-    """Return the tables and document slices relevant to ``query``."""
+    """返回与查询相关的表结构与文档片段。
+
+    参数：
+        workspace_dir: 工作区根目录。
+        workspace_id: 工作区编号。
+        query: 用户问题。
+        embedder / status: 向量化后端及其状态。
+        top_k_doc / top_k_schema: 各自取回的数量。
+    返回：
+        RagContext。
+    """
     db_path = workspace_db(workspace_dir, workspace_id)
     if not db_path.is_file():
         raise FileNotFoundError(f"工作区不存在：{workspace_id}")
@@ -181,5 +196,11 @@ def retrieve_rag_context(
 
 
 def document_terms(text: str) -> Counter:
-    """Exposed for tests and for the UI's fallback explanation."""
+    """对外暴露的词项提取，供测试与界面兜底说明使用。
+
+    参数：
+        text: 文本。
+    返回：
+        词项集合。
+    """
     return Counter(terms_of(text))

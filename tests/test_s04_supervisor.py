@@ -1,4 +1,4 @@
-"""S4 acceptance: supervisor routing, synthesis and the multi-turn contract."""
+"""S4 验收：主管调度、结论合成与多轮追问约定。"""
 
 import pytest
 
@@ -7,7 +7,7 @@ from bi_agent.models import ModelResponse
 
 
 class RoutedModel:
-    """Answers each specialist prompt with a canned payload, checking the role."""
+    """按角色返回预设内容，并记录每个专员收到了哪些提示词。"""
 
     def __init__(self, *, plan=None, sql=None, docs=None, code=None):
         self.plan = plan
@@ -99,7 +99,7 @@ def test_query_path_runs_sql_then_analysis(hr_workspace):
     assert response.rows is not None and response.rows.row_count == 1
     assert response.analysis is not None
     assert "804,500" in response.answer
-    # A single-value answer must read as an answer, not as a field dump.
+    # 单值回答必须读起来像一句话，而不是字段罗列。
     assert "total" not in response.answer
     assert "关键数字" not in response.answer
     assert response.answer.startswith("汇总结果为")
@@ -107,7 +107,7 @@ def test_query_path_runs_sql_then_analysis(hr_workspace):
 
 
 def test_single_value_answer_names_the_requested_period(hr_workspace):
-    """A scalar answer must restate the period instead of only printing a number."""
+    """只有一个数字时，结论也要点名用户问的时段，而不是只打印一个数。"""
     config, build = hr_workspace
     employees = table_with(build, "monthly_salary")
     model = RoutedModel(
@@ -182,7 +182,7 @@ def test_invalid_plan_falls_back_to_heuristics(hr_workspace):
 
 
 def test_a_deleted_workspace_returns_a_friendly_error(hr_workspace):
-    """A browser tab can still point at a workspace someone else deleted."""
+    """浏览器标签页可能还指着一个已被删除的工作区。"""
     from bi_agent.workspaces import delete_workspace
 
     config, build = hr_workspace
@@ -211,7 +211,7 @@ def test_listing_workspaces_skips_a_broken_database(hr_workspace, tmp_path):
 
 
 def test_advice_without_a_period_uses_the_playbook(hr_workspace):
-    """A pure advice question must not try to run SQL."""
+    """纯建议类问题不应去跑 SQL。"""
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "advise"})
     response = run_assistant(
@@ -238,13 +238,13 @@ def test_advice_with_a_period_analyses_first_then_advises(hr_workspace):
         workspace_dir=config.workspace_dir,
     )
     assert response.status == "ok"
-    assert "804,500" in response.answer          # the data half ran
-    assert "运营手册" in response.answer          # and the advice is appended
+    assert "804,500" in response.answer          # 取数部分确实执行了
+    assert "运营手册" in response.answer          # 建议部分也追加上了
     assert model.roles == ["supervisor", "sql"]
 
 
 def test_auto_capture_freezes_the_measure_and_reports_it(hr_workspace):
-    """The first answer pins the definition; later answers reuse it explicitly."""
+    """第一次回答会固定口径，之后每次都复用它，并在答案里写明。"""
     from bi_agent.memory import MetricMemory, load
 
     config, build = hr_workspace
@@ -262,7 +262,7 @@ def test_auto_capture_freezes_the_measure_and_reports_it(hr_workspace):
     assert stored["销售额"].expression == "SUM(monthly_salary)"
     assert stored["销售额"].source == "auto"
 
-    # The second run receives the definition and is told to reuse it.
+    # 第二次请求会收到已固化的定义，并被要求复用它。
     second = RoutedModel(
         plan={"intent": "query"},
         sql={"sql": f'SELECT ROUND(SUM("monthly_salary"), 2) AS 销售额 FROM "{employees}"'},
@@ -305,7 +305,7 @@ def test_conversation_history_reaches_the_supervisor(hr_workspace):
 
 
 def test_a_range_question_names_the_whole_range(hr_workspace):
-    """A sum over several months must not be labelled with just the first month."""
+    """跨多个月的合计，不能只用第一个月来标注。"""
     from bi_agent.agents.supervisor import _question_period
 
     assert _question_period("2017年8月至2018年1月的销售额合计是多少") == "2017 年 8 月 至 2018 年 1 月"
@@ -329,7 +329,7 @@ def test_a_range_question_names_the_whole_range(hr_workspace):
 
 
 def test_a_missing_subject_is_refused_with_the_schema(hr_workspace):
-    """No stock data means an honest refusal naming the reason, not empty advice."""
+    """没有库存数据时，应如实说明原因，而不是给一段空建议。"""
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "advise"})
     response = run_assistant(
@@ -342,7 +342,7 @@ def test_a_missing_subject_is_refused_with_the_schema(hr_workspace):
     assert "「库存」" in response.answer
     assert "没有" in response.answer
     assert "当前工作区覆盖" in response.answer
-    assert model.roles == ["supervisor"]  # never reached SQL
+    assert model.roles == ["supervisor"]  # 完全没有走到取数
 
 
 def test_a_present_subject_is_not_blocked(hr_workspace):

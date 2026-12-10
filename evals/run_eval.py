@@ -1,4 +1,4 @@
-"""Score query and comparison results against raw-table reference calculations."""
+"""把查询与对比结果同「直接从原始表算出的参照值」逐项比对打分。"""
 
 import argparse
 import json
@@ -80,7 +80,15 @@ def _display(metric, value):
 
 
 def check_case(db, case, response):
-    """Return the first observed mismatch or None when the case passes."""
+    """返回第一个观察到的不一致；用例通过时返回 None。
+
+    参数：
+        case: 评测用例。
+        metrics: 被测系统算出的指标。
+
+    返回：
+        不一致说明，或 None。
+    """
     expected_status = case.get("expected_status", "ok")
     if response.status != expected_status:
         return f"status: expected {expected_status}, got {response.status}"

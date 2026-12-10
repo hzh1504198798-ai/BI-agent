@@ -1,13 +1,11 @@
-"""Cross-dataset evaluation and the single-agent A/B baseline.
+"""跨数据集评测，以及与单 Agent 基线的 A/B 对照。
 
-Two arms answer the same questions over the same workspaces:
+两条路径回答同一批问题、跑在同一批工作区上：
 
-* ``multi``   - supervisor + RAG/SQL specialist + analyst specialist
-* ``baseline``- one model call that receives the schema and returns SQL, then the
-  rows are formatted without any analysis step
+* ``multi``：主管 + 取数与分析两个专员
+* ``baseline``：一次模型调用直接给 SQL，结果按原样格式化，没有分析环节
 
-Both arms use the same read-only guard. The A/B table only scores cases whose
-answer can be checked numerically, so neither arm is rewarded for prose.
+两条路径使用同一套只读护栏；A/B 表只统计两条路径都成功完成的用例。
 """
 
 import argparse
@@ -77,7 +75,7 @@ class CaseOutcome:
     extra: dict = field(default_factory=dict)
 
 
-# ------------------------------------------------------------------ fixtures
+# ---------------------------------------------------------- 测试夹具
 
 
 def build_workspaces(config, datasets) -> dict[str, WorkspaceBuild]:
@@ -99,7 +97,14 @@ def build_workspaces(config, datasets) -> dict[str, WorkspaceBuild]:
 
 
 def table_tokens(workspace) -> dict[str, str]:
-    """Map dataset-specific placeholders to the generated table names."""
+    """把用例里与具体数据集相关的占位符，替换成实际生成的表名。
+
+    参数：
+        text: 原始文本。
+
+    返回：
+        替换后的文本。
+    """
     tokens = {}
     for profile in read_profiles(workspace.db_path):
         for needle, token in TABLE_TOKENS:
@@ -116,7 +121,7 @@ def fill_sql(sql: str, tokens: dict[str, str]) -> str:
     return filled
 
 
-# --------------------------------------------------------------------- arms
+# ---------------------------------------------------------- 两条对照路径
 
 
 def run_multi(question, *, model, workspace, config, embedder, embedder_status) -> ArmResult:
@@ -141,7 +146,10 @@ def run_multi(question, *, model, workspace, config, embedder, embedder_status) 
 
 
 def run_baseline(question, *, model, workspace, tokens, model_payload=None) -> ArmResult:
-    """Single agent: one model call, one query, no analysis step."""
+    """单 Agent 基线：一次模型调用、一次查询，没有任何分析环节。
+
+    保留它只为 A/B 对照——用来证明多智能体的收益来自分工，而不是玄学。
+    """
     started = time.monotonic()
     profiles = read_profiles(workspace.db_path)
     schema = "\n".join(schema_text(profile) for profile in profiles)[:2600]
@@ -176,14 +184,17 @@ def run_baseline(question, *, model, workspace, tokens, model_payload=None) -> A
     )
 
 
-# ------------------------------------------------------------------ scoring
+# ---------------------------------------------------------- 评分
 
 
 def _pick_column(result: ArmResult, hints: list[str] | None) -> int:
-    """Find the measure column by name hint, then fall back to the last column.
+    """按列名提示找出度量列，找不到就退回第一个数值列。
 
-    Generated SQL may alias the measure differently (``total`` vs ``total_sales``),
-    so matching is by substring and only a fallback, never a requirement.
+    参数：
+        columns: 结果列名。
+
+    返回：
+        选中的列名。
     """
     if result.rows is None or not result.rows.rows:
         return -1
@@ -211,7 +222,15 @@ def _numeric_cell(result: ArmResult, hints: list[str] | None = None) -> float | 
 
 
 def check(expect: dict, result: ArmResult) -> str | None:
-    """Return the first mismatch, or ``None`` when the case passes."""
+    """返回第一个对不上的地方；用例通过时返回 None。
+
+    参数：
+        case: 评测用例。
+        result: 被测系统的输出。
+
+    返回：
+        不一致说明，或 None。
+    """
     kind = expect.get("type", "contains")
     hints = expect.get("columns")
     if kind == "status":
@@ -239,7 +258,7 @@ def check(expect: dict, result: ArmResult) -> str | None:
     return f"unknown expect type {kind}"
 
 
-# -------------------------------------------------------------------- runner
+# ---------------------------------------------------------- 运行器
 
 
 def _script_payloads(case: dict, sql_payload: dict | None) -> list[dict]:
@@ -279,7 +298,7 @@ def run_suite(cases, *, backend, arm, config, workspaces, embedder, embedder_sta
                 result = run_baseline(
                     question, model=model, workspace=build.workspace, tokens=tokens, model_payload=payload
                 )
-        except Exception as exc:  # one bad case must not abort the suite
+        except Exception as exc:  # 单个用例出错不能中断整轮评测
             result = ArmResult("error", f"exception: {exc}", elapsed_ms=round((time.monotonic() - started) * 1000))
         reason = check(case["expect"], result)
         outcomes.append(
@@ -318,11 +337,16 @@ def summarise(outcomes, *, backend, arm) -> dict:
 
 
 def compare(arms: dict[str, dict], cases) -> dict:
-    """A/B table, split by what the check measures.
+    """按检查维度分组的 A/B 对照表。
 
-    ``numeric`` cases are answerable by Text-to-SQL alone. ``language`` cases need
-    document grounding or a clarify/reject decision, which a SQL-only single agent
-    cannot produce - that asymmetry is the point of the comparison.
+    ``numeric`` 看数字是否一致，``language`` 看是否用中文作答，
+    ``intent`` 看是否走了正确的处理路径。
+
+    参数：
+        rows: 逐用例的评测结果。
+
+    返回：
+        对照表文本。
     """
     groups = {
         "numeric": {"scalar", "row_sum"},

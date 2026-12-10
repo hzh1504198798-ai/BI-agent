@@ -1,4 +1,8 @@
-"""Business document loading: TXT/Markdown into citable passages."""
+"""业务文档接入：把 TXT / Markdown 切成可引用的段落。
+
+段落是检索与引用的最小单位；切分时保留它在原文中的位置，
+这样结论可以标注「依据第几段」。
+"""
 
 import sqlite3
 from collections.abc import Iterator
@@ -11,11 +15,17 @@ from bi_agent.ingestion.sources import DOCUMENTS, Source, SourceError, decode_by
 from bi_agent.state import DocPassage
 
 MAX_PASSAGES = 2500
-MAX_CHARS = 850  # ~ one prompt-friendly chunk
+MAX_CHARS = 850  # 约等于一段适合放进提示词的长度
 
 
 def split_passages(text: str, *, max_chars: int = MAX_CHARS) -> Iterator[tuple[str, str]]:
-    """Yield ``(location, chunk)`` grouped by source lines, capped by length."""
+    """按来源行分组切段，产出 ``(位置, 段落)``，受长度上限约束。
+
+    参数：
+        text: 文档全文。
+    返回：
+        (位置, 段落文本) 的生成器。
+    """
     buffer: list[str] = []
     length = 0
     start = end = 1
@@ -38,7 +48,14 @@ def split_passages(text: str, *, max_chars: int = MAX_CHARS) -> Iterator[tuple[s
 
 
 def load_documents(sources, notices: list[str] | None = None) -> list[DocPassage]:
-    """Read every TXT/Markdown source, expanding archives the same way tables do."""
+    """读取全部 TXT / Markdown 来源，压缩包按与表格相同的方式展开。
+
+    参数：
+        sources: 来源列表。
+        notices: 收集提示信息。
+    返回：
+        DocPassage 列表。
+    """
     notices = notices if notices is not None else []
     passages: list[DocPassage] = []
     expanded = list(expand_sources(normalise_sources(sources), notices))
@@ -63,7 +80,14 @@ def load_documents(sources, notices: list[str] | None = None) -> list[DocPassage
 
 
 def store_documents(db_path: Path, passages: list[DocPassage]) -> int:
-    """Replace the workspace's document table with ``passages``."""
+    """用新的段落替换工作区的文档表。
+
+    参数：
+        db_path: 工作区数据库路径。
+        passages: 段落列表。
+    返回：
+        None。
+    """
     db_path = Path(db_path)
     with closing(sqlite3.connect(db_path)) as db:
         db.execute(

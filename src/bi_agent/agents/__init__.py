@@ -1,4 +1,4 @@
-"""Multi-agent layer: Supervisor, RAG+SQL specialist and Analyst+Viz specialist."""
+"""多智能体层：主管（Supervisor）、取数专员（RAG+SQL）与分析专员（Analyst+Viz）。"""
 
 from bi_agent.agents.analyst_agent import AnalystResult, build_analyst_subgraph, run_analyst
 from bi_agent.agents.sql_agent import (

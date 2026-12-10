@@ -1,7 +1,7 @@
-"""Reading uploaded sources: decoding, path safety and archive expansion.
+"""读取上传来源：解码、路径安全与压缩包展开。
 
-Every limit here is a hard product decision, not a tuning knob: an interview
-demo must never be able to exhaust memory or write outside the workspace.
+所有限制（单文件大小、总大小、文件数、解压后大小）都在这里集中执行，
+避免非法输入进入后续流程。
 """
 
 import io
@@ -22,12 +22,12 @@ SUPPORTED = TABULAR | DOCUMENTS | ARCHIVES
 
 
 class SourceError(ValueError):
-    """A source cannot be accepted; the message is user-facing."""
+    """来源无法接受；异常信息会直接展示给用户。"""
 
 
 @dataclass(frozen=True)
 class Source:
-    """One file's content plus the relative name it was uploaded under."""
+    """一个文件的内容，以及它上传时的相对路径名。"""
 
     name: str
     data: bytes
@@ -42,7 +42,15 @@ def file_kind(name: str) -> str:
 
 
 def safe_name(name: str) -> str:
-    """Reject absolute paths, drive letters, traversal and empty names."""
+    """拒绝绝对路径、盘符、跨目录与空文件名。
+
+    参数：
+        name: 上传时的文件名。
+    返回：
+        安全的相对路径。
+    异常：
+        SourceError。
+    """
     path = PurePosixPath(str(name).replace("\\", "/"))
     if path.is_absolute() or not path.parts or ".." in path.parts or ":" in path.parts[0]:
         raise SourceError(f"文件路径无效：{name}")
@@ -50,7 +58,15 @@ def safe_name(name: str) -> str:
 
 
 def decode_bytes(data: bytes) -> str:
-    """UTF-8 first (BOM tolerant), then GB18030 for legacy Chinese exports."""
+    """先按 UTF-8（容忍 BOM）解码，失败再按 GB18030 兼容老的中文导出文件。
+
+    参数：
+        data: 原始字节。
+    返回：
+        解码后的文本。
+    异常：
+        SourceError（两种编码都失败时）。
+    """
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -61,7 +77,13 @@ def decode_bytes(data: bytes) -> str:
 
 
 def normalise_sources(items: Iterable) -> list[Source]:
-    """Accept ``(name, bytes)`` pairs, ``Source`` objects or local paths."""
+    """统一接受 ``(文件名, 字节)`` 对、``Source`` 对象或本地路径。
+
+    参数：
+        items: 上传内容。
+    返回：
+        Source 列表。
+    """
     sources: list[Source] = []
     for item in items:
         if isinstance(item, Source):
@@ -106,7 +128,14 @@ def _archive_members(archive: ZipFile) -> list:
 
 
 def expand_sources(sources: list[Source], notices: list[str]) -> Iterator[Source]:
-    """Flatten archives one level deep, skipping unsupported or oversized items."""
+    """把压缩包展开一层，跳过不支持或超限的成员。
+
+    参数：
+        sources: 来源列表。
+        notices: 收集提示信息。
+    返回：
+        展开后的来源列表。
+    """
     expanded = 0
     count = 0
     for source in sources:

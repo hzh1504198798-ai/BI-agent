@@ -1,4 +1,4 @@
-"""Workspace layout helpers shared by ingestion, retrieval and the UI."""
+"""工作区目录布局的公共函数，数据接入、检索与界面都从这里取路径。"""
 
 import re
 from pathlib import Path

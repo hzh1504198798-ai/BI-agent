@@ -1,1 +1,1 @@
-"""Data analysis and reporting for Olist."""
+"""面向 Olist 电商数据与任意上传数据集的智能数据分析与报表工具。"""

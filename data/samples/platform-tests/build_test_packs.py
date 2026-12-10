@@ -1,13 +1,8 @@
-"""Generate test packs that stress the platform's weak spots.
+"""生成专门为难平台的测试包。
 
-Public demo datasets are usually clean, single-table and English. These packs are
-the opposite on purpose: Chinese headers with spaces and brackets, thousands
-separators, slash dates, leading-zero codes, blank cells, a missing month, a
-dimension table that only joins on one column, and edge files that must be
-rejected with a readable notice.
-
-Run:  python data/samples/platform-tests/build_test_packs.py
-Add --big to also write a 300k-row CSV to artifacts/ (not committed).
+公开演示数据集通常干净、单表、英文；这些测试包刻意反着来：中文表头里带空格和括号、
+千分位分隔符、斜杠日期、前导零编码、空白单元格、缺一个月、只能按单列关联的维表，
+以及必须被明确拒绝并给出可读提示的边界文件。
 """
 
 import argparse
@@ -27,7 +22,9 @@ def write_csv(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 
 def pack_dirty_join() -> None:
-    """Fact + dimension, dirty values, Chinese headers with spaces and brackets."""
+    """事实表 + 维表，脏取值，中文表头（带空格与括号），千分位分隔符，
+    以及只能按单列关联的维表。
+    """
     target = ROOT / "p1-dirty-join"
     write_csv(
         target / "商品_维表.csv",
@@ -64,7 +61,9 @@ def pack_dirty_join() -> None:
 
 
 def pack_date_gap() -> None:
-    """Monthly series with a missing month and a shoulder month outside range."""
+    """月度序列里缺一个月，另有一个刚好卡在边界上的月份。
+    用来验证趋势分析不会把缺口静默补零。
+    """
     target = ROOT / "p2-date-gap"
     rows = [
         ["2023-12", "880000.00", "3120"],
@@ -88,7 +87,9 @@ def pack_date_gap() -> None:
 
 
 def pack_edge_cases() -> None:
-    """Files that must be rejected or degraded with a readable notice."""
+    """必须被拒绝或降级、并给出可读提示的文件。
+    用来验证错误处理不会变成崩溃。
+    """
     target = ROOT / "p3-edge"
     target.mkdir(parents=True, exist_ok=True)
     (target / "只有表头.csv").write_text("部门,成本\n", encoding="utf-8")
@@ -101,9 +102,9 @@ def pack_edge_cases() -> None:
             ["A3", "", "退货", "8"],
         ],
     )
-    # GBK encoded on purpose: the loader must fall back from UTF-8.
+    # 故意用 GBK 编码：加载器必须能从 UTF-8 回退过去。
     (target / "GBK编码.csv").write_bytes("门店,销售额\n南京路店,52000\n淮海路店,48000\n".encode("gb18030"))
-    # A row with an extra delimiter must be rejected with a notice, not silently padded.
+    # 多出一个分隔符的行必须被拒绝并给出提示，而不是悄悄补齐。
     (target / "列数不一致.csv").write_text("部门,成本\n研发,100\n销售,60,多余\n", encoding="utf-8")
     write_csv(
         target / "重复行.csv",

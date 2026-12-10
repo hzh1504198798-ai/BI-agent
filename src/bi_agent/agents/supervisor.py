@@ -1,8 +1,7 @@
-"""Supervisor: routing, document answers and the final synthesised report.
+"""主管智能体：意图分流、文档问答，以及最终结论的合成。
 
-The supervisor never touches SQL or pandas itself. It decides who should, keeps
-the specialists' failures out of the user-facing text, and composes a final
-answer whose numbers all come from the analyst's verified output.
+它把一轮提问拆成「先判断问的是哪一类，再交给对应的专员，最后统一组织成
+用户能读的结论」三步；每一步都写入追踪记录，方便回查。
 """
 
 import json
@@ -45,12 +44,12 @@ ADVICE_HINTS = re.compile(r"提升|提高|增长|改善|优化|怎么办|如何�
 ATTRIBUTION_HINTS = re.compile(r"为什么|为何|原因|归因|驱动|拖累|拉动|怎么造成|什么导致")
 DATA_CONTEXT = re.compile(r"趋势|变化|环比|同比|各月|逐月|按|分别")
 
-# The bundled playbook only covers sales operations. "怎么办" alone must not send
-# a budget question into it.
+# 内置运营手册只覆盖销售类主题；单凭「怎么办」三个字，
+# 不能把预算类问题也塞进这本销售手册。
 PLAYBOOK_TOPICS = re.compile(r"销售|销量|客单|转化|复购|库存|流量|毛利|营收|营业额|成交")
 
-# Business subjects that a dataset may or may not contain. Used to refuse honestly
-# instead of returning "no matching advice" when the columns simply do not exist.
+# 数据集可能具备、也可能不具备的业务主题。用来如实说明「没有这个字段」，
+# 而不是当字段根本不存在时回一句「没有匹配的建议」。
 DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
     "预算": ("预算", "budget"),
     "支出": ("支出", "费用", "开销", "expense", "spend"),
@@ -110,7 +109,7 @@ class SupervisorState(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class AssistantResponse:
-    status: str                     # ok | clarify | rejected | error
+    status: str                     # 状态取值：ok（成功）｜clarify（需要补充）｜rejected（拒答）｜error（出错）
     intent: str
     answer: str
     workspace_id: str
@@ -125,7 +124,7 @@ class AssistantResponse:
     elapsed_ms: int = 0
 
 
-# ------------------------------------------------------------- classification
+# ------------------------------------------------------- 第一步：意图分类
 
 
 def build_classify_prompt(
@@ -176,7 +175,16 @@ def build_classify_prompt(
 
 
 def heuristic_plan(question: str) -> SupervisorPlan:
-    """Offline fallback so the assistant still answers without a model."""
+    """离线兜底规则：没有可用的模型时，助手依然能给出回答。
+
+    只看关键词，按固定优先级判断问题属于哪一类。它不追求聪明，
+    只保证服务不可用时不会直接报错。
+
+    参数：
+        question: 用户原话。
+    返回：
+        SupervisorPlan，含意图与判断理由。
+    """
     if HEALTH_HINTS.search(question):
         return SupervisorPlan(intent="health", rationale="数据体检类关键词")
     if METRIC_HINTS.search(question):
@@ -201,12 +209,24 @@ def needs_attribution(question: str) -> bool:
 
 
 def needs_data(question: str) -> bool:
-    """An advice request still wants the numbers when it names a period or trend."""
+    """建议类问题只要点名了时段或趋势，依然需要先算一遍数据。
+
+    参数：
+        question: 用户原话。
+    返回：
+        True 表示应先走取数流程，再补建议。
+    """
     return bool(_question_period(question) or DATA_CONTEXT.search(question))
 
 
 def analysis_part(question: str) -> str:
-    """Strip the advice clause so the data half is asked as a plain question."""
+    """去掉「我该怎样提升」这类建议从句，让剩下的半句按普通问数处理。
+
+    参数：
+        question: 用户原话。
+    返回：
+        只保留要数据的那部分；如果全句都是建议，返回原句。
+    """
     kept = []
     for part in re.split(r"[，,；;。]", question):
         if not part.strip():
@@ -221,7 +241,7 @@ def parse_plan(payload: dict) -> SupervisorPlan:
     return SupervisorPlan.model_validate(payload)
 
 
-# ------------------------------------------------------------- document answer
+# ------------------------------------------------------- 第二步：文档问答
 
 
 def _passage_fallback(rag: RagContext) -> tuple[str, tuple[str, ...]]:
@@ -261,14 +281,16 @@ def answer_from_documents(model: Model | None, question: str, rag: RagContext) -
     return answer, citations
 
 
-# --------------------------------------------------------------- synthesis
+# ------------------------------------------------------- 第三步：合成结论
 
 
 def _facts_line(analysis: AnalysisResult | None) -> str:
-    """Only worth a line when several numbers were produced.
+    """只有当结果里出现多个数字时，才值得额外补一行关键数字。
 
-    A single-value answer already says the number, and repeating it under
-    "关键数字" made the conclusion read like an internal status dump.
+    参数：
+        analysis: 分析结果（可能为空）。
+    返回：
+        一行摘要文本；单个数字或没有结果时返回空字符串。
     """
     if analysis is None or not analysis.metrics:
         return ""
@@ -298,7 +320,16 @@ def _normalise_period(text: str) -> str:
 
 
 def _question_period(question: str) -> str:
-    """Echo the period the user asked about, so the answer names it explicitly."""
+    """回显用户提到的时段，让结论里明确写出是哪个区间。
+
+    支持区间写法（「2017年8月至2018年1月」「2017-08 到 2018-01」）
+    和单月写法；识别不到时间时返回空字符串。
+
+    参数：
+        question: 用户原话。
+    返回：
+        规范化的时段描述，例如「2017 年 8 月 至 2018 年 1 月」。
+    """
     span = RANGE_PATTERN.search(question)
     if span:
         return f"{_normalise_period(span.group(1))} 至 {_normalise_period(span.group(2))}"
@@ -323,7 +354,13 @@ def _error_text(sql: SqlAgentResult | None) -> str:
 
 
 def _metric_line(notes: dict[str, str]) -> str:
-    """State the definition behind every number, so the answer can be audited."""
+    """把每个数字背后的口径写出来，方便事后核对。
+
+    参数：
+        notes: 指标名到定义文本的映射，例如 {"销售额": "SUM(price)"}。
+    返回：
+        以「口径：」开头的一行说明；没有内容时返回空字符串。
+    """
     if not notes:
         return ""
     parts = [f"{term} = {expression}" for term, expression in notes.items()]
@@ -343,7 +380,17 @@ def _schema_columns(db_path: Path) -> set[str]:
 
 
 def missing_domains(question: str, db_path: Path) -> list[str]:
-    """Subjects the question asks about that this dataset has no column for."""
+    """找出问题里提到、但当前数据集没有对应字段的业务主题。
+
+    例如问「预算超支怎么办」，而表里没有任何预算列，就返回 ["预算"]。
+    这样后续可以如实说明原因，而不是给一段无关的建议。
+
+    参数：
+        question: 用户原话。
+        db_path: 工作区数据库路径，用来读取表结构。
+    返回：
+        缺失主题的名称列表；识别不到或读不到结构时返回空列表。
+    """
     columns = _schema_columns(db_path)
     if not columns:
         return []
@@ -357,7 +404,14 @@ def missing_domains(question: str, db_path: Path) -> list[str]:
 
 
 def grounding_message(missing: list[str], db_path: Path) -> str:
-    """Explain a refusal with the data itself, never with the prompt library."""
+    """用数据本身解释为什么答不了，而不是拿提示词库里没有说事。
+
+    参数：
+        missing: missing_domains 返回的缺失主题列表。
+        db_path: 工作区数据库路径。
+    返回：
+        面向用户的说明文本，包含缺失主题、现有表与可分析的数值字段。
+    """
     try:
         profiles = read_profiles(db_path)
     except Exception:
@@ -379,10 +433,15 @@ def grounding_message(missing: list[str], db_path: Path) -> str:
 
 
 def _advice_answer(question: str) -> tuple[str, str]:
-    """Compose playbook cards into an actionable answer.
+    """把运营手册里的建议卡片组织成可以直接执行的回答。
 
-    The cards are retrieved locally from the bundled operations playbook; no model
-    is allowed to invent the steps, so the answer cannot drift into fiction.
+    建议内容来自本地手册，不允许模型临时编造步骤，因此不会出现
+    听起来合理却无从验证的方案。
+
+    参数：
+        question: 用户原话。
+    返回：
+        (回答文本, 状态)；没有匹配的卡片时返回 ("", "clarify")。
     """
     cards = retrieve_sales_advice(question)
     if not cards:
@@ -405,7 +464,18 @@ def build_supervisor_graph(
     embedder_status: EmbedderStatus | None = None,
     trace_path: Path | None = None,
 ):
-    """Compile classify -> (documents | sql -> analyst) -> synthesize."""
+    """编译主管图：分类 →（文档问答｜取数 → 分析）→ 合成结论。
+
+    参数：
+        model: 语言模型，可为 None（离线模式）。
+        workspace: 当前工作区摘要。
+        workspace_dir: 工作区根目录。
+        embedder: 向量化后端，用于检索表结构与文档。
+        embedder_status: 向量化后端的状态（是否降级）。
+        trace_path: 追踪文件路径。
+    返回：
+        可执行的 LangGraph 图对象。
+    """
 
     def classify_node(state: SupervisorState) -> dict:
         started = time.monotonic()
@@ -420,7 +490,7 @@ def build_supervisor_graph(
             try:
                 response = model.complete(prompt)
                 plan = parse_plan(response.payload if isinstance(response.payload, dict) else {})
-            except Exception:  # provider failure or an invalid plan
+            except Exception:  # 模型服务不可用，或它返回的规划结构不合法
                 plan = None
         if plan is None:
             plan = heuristic_plan(state["question"])
@@ -446,7 +516,7 @@ def build_supervisor_graph(
             "plan": plan,
             "intent": plan.intent,
             "question": rewrite[:500],
-            # Judge these on the original wording: the rewrite may drop "why".
+            # 这两项按用户原话判断：模型改写后的问句可能把「为什么」丢掉。
             "detail": bool(OPEN_HINTS.search(original)),
             "attribution": needs_attribution(original) or needs_attribution(rewrite),
             "mcp_tool": plan.tool.strip(),
@@ -455,7 +525,13 @@ def build_supervisor_graph(
         }
 
     def mcp_node(state: SupervisorState) -> dict:
-        """Call an external MCP tool. The policy refuses write-looking tools."""
+        """调用外部 MCP 工具；工具策略会拒绝看起来会写数据的工具。
+
+        参数：
+            state: 主管图状态，其中 mcp_tool 与 mcp_arguments 由分类节点填写。
+        返回：
+            状态字典，结论放在 doc_answer 字段。
+        """
         name = state.get("mcp_tool") or ""
         tools = {tool.name: tool for tool in available_tools()}
         if not name:
@@ -498,7 +574,7 @@ def build_supervisor_graph(
     def sql_node(state: SupervisorState) -> dict:
         sql_question = state["question"]
         if state.get("intent") == "advise":
-            # Ask only the data half: "why/还怎样提升" belongs to the advice step.
+            # 只把「要数据」的那半句交给取数；后半句「该怎样提升」属于建议环节。
             sql_question = analysis_part(sql_question)
         db_path = Path(state["db_path"])
         terms = detect_terms(sql_question)
@@ -531,7 +607,7 @@ def build_supervisor_graph(
             for term in terms:
                 existing = remembered.get(term)
                 if existing is not None and existing.source == "user":
-                    continue  # a human override is never overwritten
+                    continue  # 人工改过的口径永远不会被自动捕获覆盖
                 expression = extract_measure(result.sql, term)
                 if not expression:
                     continue
@@ -543,7 +619,7 @@ def build_supervisor_graph(
                             expression=expression,
                             source="auto",
                             version=(existing.version + 1) if existing else 1,
-                            # Keep a filter the user already pinned.
+                            # 保留用户已经钉住的过滤条件。
                             filter=existing.filter if existing else "",
                         ),
                     )
@@ -575,11 +651,16 @@ def build_supervisor_graph(
         return {"analyst_result": analysis, "notes": notes}
 
     def attribute_node(state: SupervisorState) -> dict:
-        """Second query: which groups drove the change.
+        """第二个查询：找出是哪些分组推动了指标变化。
 
-        Asking the model to over-ride its own aggregation through a prompt rule did
-        not hold; a natural grouped question does. This node is skipped silently
-        when the data has no usable dimension.
+        只用提示词要求模型改分组方式并不可靠（它仍会按月汇总），
+        因此这里用一句自然的「按品类和月份分别统计」去问，得到三列结果后再算贡献。
+        数据里没有可用分组维度时静默跳过，不影响主流程。
+
+        参数：
+            state: 主管图状态，需要已有趋势分析结果。
+        返回：
+            状态字典，含归因结果与趋势摘要；无法归因时返回空字典。
         """
         analysis = (state.get("analyst_result") or AnalystResult("error", None, "deterministic")).analysis
         if analysis is None or analysis.kind != "trend" or len(analysis.rows) < 2:
@@ -628,7 +709,7 @@ def build_supervisor_graph(
         sql_result = state.get("sql_result")
 
         if state.get("grounding_error"):
-            # Answer the question about the data, not about the absence of a skill.
+            # 要回答的是数据本身缺什么，而不是「我这里没有这个技能」。
             answer = state["grounding_error"]
             status = "clarify"
         elif intent == "reject":
@@ -660,13 +741,13 @@ def build_supervisor_graph(
             attributed = (state.get("attribution_result") or AnalystResult("error", None, "deterministic")).analysis
             answer = analysis.summary
             if attributed is not None:
-                # Trend first, then which groups drove it: that is the "why" answer.
+                # 先给趋势，再给是哪些分组在拉动或拖累——这才是「为什么」的答案。
                 answer = f"{state.get('trend_summary') or analysis.summary}\n\n{attributed.summary}"
             elif len(analysis.rows) == 1 and analysis.metrics.get("结果"):
-                # A single scalar deserves a sentence, not a field dump: name the
-                # period the user asked about and never print the SQL alias.
-                # A row that carries a label ("2024-06") keeps its own summary,
-                # otherwise "which month is highest" would lose the month.
+                # 只有一个数字时应该用一句话说清，而不是罗列字段：
+                # 点明用户问的时段，并且不要直接把 SQL 里的别名打印给用户。
+                # 带标签的单行（例如「2024-06」）保留它自己的结论，
+                # 否则问「哪个月最高」时会丢掉月份。
                 if len(analysis.rows[0]) > 1:
                     answer = analysis.summary
                 else:
@@ -768,7 +849,21 @@ def run_assistant(
     trace_path: Path | None = None,
     trace_id: str = "",
 ) -> AssistantResponse:
-    """One user turn through the supervisor and its specialists."""
+    """处理一轮用户提问：经主管调度，调用各专员后返回结构化结果。
+
+    参数：
+        question: 用户原话。
+        workspace: 当前工作区摘要。
+        model: 语言模型，可为 None。
+        workspace_dir: 工作区根目录。
+        tables: 可用表名，用于提示词。
+        documents: 可用文档名。
+        embedder / embedder_status: 向量化后端及其状态。
+        history: 最近几轮对话，用于追问。
+        trace_path / trace_id: 追踪落点与编号。
+    返回：
+        AssistantResponse，含结论、SQL、结果行、分析结果与状态。
+    """
     started = time.monotonic()
     if not question.strip():
         return AssistantResponse("clarify", "clarify", "请输入要分析的问题。", workspace.workspace_id, trace_id)

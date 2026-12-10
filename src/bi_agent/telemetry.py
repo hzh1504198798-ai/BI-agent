@@ -39,7 +39,14 @@ def record_event(path: Path | None, trace_id: str, step: str, **fields) -> None:
 
 
 def read_trace(path: Path | None, trace_id: str) -> list[dict]:
-    """Every event recorded for one request, in order."""
+    """按顺序取出某一次请求记录的全部事件。
+
+    参数：
+        path: 追踪文件路径。
+        trace_id: 请求编号。
+    返回：
+        事件列表。
+    """
     if path is None or not trace_id:
         return []
     try:
@@ -60,10 +67,13 @@ def read_trace(path: Path | None, trace_id: str) -> list[dict]:
 
 
 def export_trace_summary(path: Path | None, trace_id: str) -> dict:
-    """Aggregate one request's trace into a display-ready summary.
+    """把一次请求的轨迹聚合成可直接展示的摘要。
 
-    Returns step labels, per-step duration and the token totals, so the UI can
-    show what each agent cost without parsing the raw log.
+    参数：
+        path: 追踪文件路径。
+        trace_id: 请求编号。
+    返回：
+        含步骤、耗时与 Token 的摘要字典。
     """
     events = read_trace(path, trace_id)
     steps = []

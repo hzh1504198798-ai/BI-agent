@@ -1,8 +1,6 @@
-"""Workspace lifecycle: upload -> typed SQLite -> profile -> vector index.
+"""工作区生命周期：上传 → 建库 → 结构剖析 → 建向量索引。
 
-This is the S0 entry point used by tests and by the Streamlit app. SQLite holds
-the source of truth (tables, profiles, document passages); Chroma holds a derived
-index that can always be rebuilt from the database.
+SQLite 是唯一事实来源，向量库只是派生索引，随时可以重建。
 """
 
 import hashlib
@@ -47,7 +45,7 @@ class WorkspaceSummary:
 
     @property
     def name(self) -> str:
-        """User-facing name. Falls back to the id for older workspaces."""
+        """返回给用户看的名称；老工作区没有名称时退回内部编号。"""
         return self.display_name or self.workspace_id
 
     def describe(self) -> str:
@@ -115,7 +113,7 @@ def summarise_workspace(workspace_dir: Path, workspace_id: str) -> WorkspaceSumm
         meta = _read_meta(db_path)
         profiles = read_profiles(db_path)
     except sqlite3.DatabaseError:
-        # A half-written or removed database must not break the whole listing.
+        # 写了一半或已被删除的数据库，不能因此让整个列表崩掉。
         return None
     return WorkspaceSummary(
         workspace_id=workspace_id,
@@ -159,7 +157,15 @@ def _default_name(sources, workspace_id: str) -> str:
 
 
 def rename_workspace(workspace_dir: Path, workspace_id: str, display_name: str) -> bool:
-    """Rename what the user sees. The directory and ids stay untouched."""
+    """只改用户看到的名称，目录与内部编号保持不变。
+
+    参数：
+        workspace_dir: 工作区根目录。
+        workspace_id: 工作区编号。
+        display_name: 新名称。
+    返回：
+        True 表示改名成功。
+    """
     db_path = workspace_db(workspace_dir, workspace_id)
     if not db_path.is_file():
         return False
@@ -186,10 +192,19 @@ def create_workspace(
     display_name: str | None = None,
     index: bool = True,
 ) -> WorkspaceBuild:
-    """Build a workspace from uploaded bytes. Rebuilds are atomic.
+    """用上传的字节建一个工作区；重建是原子的。
 
-    ``workspace_id`` stays path-safe; ``display_name`` is what the user sees and
-    may rename later, so it can be Chinese or contain spaces.
+    workspace_id 保持路径安全，display_name 是给人看的名字，
+    可以包含中文和空格。
+
+    参数：
+        sources: 上传文件列表。
+        config: 全局配置。
+        workspace_id: 指定编号；为空时自动生成。
+        display_name: 用户填写的名称。
+        index: 是否立即建立向量索引。
+    返回：
+        WorkspaceBuild，含工作区摘要、表、文档与提示信息。
     """
     workspace_dir = Path(config.workspace_dir)
     provided = normalise_sources(sources)
@@ -227,7 +242,7 @@ def create_workspace(
         except RagUnavailable as exc:
             notices.append(str(exc))
             index_status = "failed"
-        except Exception as exc:  # never lose a usable database over an index
+        except Exception as exc:  # 向量索引失败不能连累一个本来可用的数据库
             notices.append(f"向量索引建立失败，已保留关键词检索：{exc}")
             index_status = "failed"
 
@@ -274,7 +289,14 @@ def create_workspace(
 
 
 def rebuild_index(config, workspace_id: str) -> dict:
-    """Recreate the vector index from the workspace database."""
+    """根据工作区数据库重建向量索引。
+
+    参数：
+        config: 全局配置。
+        workspace_id: 工作区编号。
+    返回：
+        含表与文档切片数量的字典。
+    """
     workspace_dir = Path(config.workspace_dir)
     db_path = workspace_db(workspace_dir, workspace_id)
     if not db_path.is_file():
@@ -304,7 +326,14 @@ def rebuild_index(config, workspace_id: str) -> dict:
 
 
 def _remove_tree(path: Path, attempts: int = 4) -> None:
-    """Windows keeps mmapped index files briefly; retry after releasing clients."""
+    """Windows 会短暂占用索引文件，因此释放客户端后重试删除。
+
+    参数：
+        path: 待删除目录。
+        attempts: 重试次数。
+    返回：
+        None。
+    """
     for attempt in range(attempts):
         try:
             shutil.rmtree(path)

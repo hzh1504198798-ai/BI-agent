@@ -1,4 +1,4 @@
-"""Ingestion facade: sources, typed tables, schema profiles and documents."""
+"""数据接入门面：上传来源、类型化建表、结构剖析与文档切段。"""
 
 from bi_agent.ingestion.doc_loader import DocumentSummary, load_documents, read_documents, store_documents, summarise
 from bi_agent.ingestion.profiler import (

@@ -1,15 +1,7 @@
-"""Read-only SQL guard for arbitrary workspace databases.
+"""只读 SQL 护栏：保证任意工作区的数据库只能被查询，不能被修改。
 
-Three independent layers protect the data:
-
-1. ``sqlglot`` parses the statement and rejects anything that is not a single
-   read-only query over the workspace's own tables.
-2. SQLite is opened with ``mode=ro`` plus ``PRAGMA query_only``.
-3. An authorizer callback re-checks every table, column and function at prepare
-   time, and a progress handler aborts anything that runs too long.
-
-Rejecting is always the safe direction: an unknown table is a rejection rather
-than "no such table", so a malformed plan cannot probe the schema.
+三层防护依次生效：语法树白名单 → 只读连接（mode=ro + query_only）
+→ 授权回调与执行超时。
 """
 
 import sqlite3
@@ -26,7 +18,7 @@ MAX_ROWS = 1_000
 DEFAULT_TIMEOUT = 3.0
 RESERVED_PREFIX = "_bi_"
 
-# Scalar, aggregate and date functions that generated SQL may legitimately use.
+# 生成 SQL 时允许使用的标量、聚合与日期函数白名单。
 ALLOWED_FUNCTIONS = frozenset(
     name.casefold()
     for name in (
@@ -39,7 +31,7 @@ ALLOWED_FUNCTIONS = frozenset(
     )
 )
 
-# Definitions that are never allowed, even though sqlglot would parse them.
+# 即使 sqlglot 能解析，也一律禁止的语句类型。
 FORBIDDEN = (
     exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Transaction,
     exp.Commit, exp.Rollback, exp.Pragma, exp.Attach, exp.Detach, exp.Into, exp.Command,
@@ -48,31 +40,25 @@ FORBIDDEN = (
 
 
 class SqlRejected(ValueError):
-    """The statement is not an allowed read-only query. Never retried."""
+    """语句不属于允许的只读查询。属于策略拒绝，不会重试。"""
 
     code = "security_blocked"
 
 
 class SqlSyntaxError(ValueError):
-    """The statement could not be parsed. Safe to ask the model to rewrite it."""
+    """语句无法解析。可以让模型改写后重试。"""
 
     code = "fixable_syntax"
 
 
 class SqlSchemaError(ValueError):
-    """The statement references a column that does not exist.
-
-    SQLite treats an unknown double-quoted identifier as a *string literal*
-    (its legacy DQS behaviour), so ``SUM("salary")`` returns 0.0 instead of
-    failing. That silently produces wrong numbers, therefore the guard checks
-    every column against the real catalog before execution.
-    """
+    """语句引用了不存在的列，通常说明模型编了列名。"""
 
     code = "fixable_schema"
 
 
 class SqlFailure(RuntimeError):
-    """Execution failed after the statement passed validation."""
+    """语句通过了校验，但执行阶段失败。"""
 
     def __init__(self, category: str, detail: str = ""):
         super().__init__(category)
@@ -95,7 +81,13 @@ class SqlRows:
 
 
 def user_tables(db_path: Path) -> set[str]:
-    """Every addressable table in the workspace, excluding internal metadata."""
+    """列出工作区里所有可被查询的表，排除内部元数据表。
+
+    参数：
+        db_path: 工作区数据库路径。
+    返回：
+        表名集合。
+    """
     with closing(sqlite3.connect(Path(db_path))) as db:
         names = [
             row[0]
@@ -105,7 +97,16 @@ def user_tables(db_path: Path) -> set[str]:
 
 
 def column_catalog(db_path: Path) -> dict[str, set[str]]:
-    """Real column names per workspace table, used to defeat SQLite's DQS."""
+    """记录每张表的真实列名，用来识破 SQLite 的双引号陷阱。
+
+    SQLite 会把不存在的 "列名" 当成字符串常量，导致 SUM("不存在")
+    静默返回 0。这里用真实列名做对照，才能报出错误。
+
+    参数：
+        db_path: 工作区数据库路径。
+    返回：
+        {表名: {列名}} 的字典。
+    """
     catalog: dict[str, set[str]] = {}
     with closing(sqlite3.connect(Path(db_path))) as db:
         for name in user_tables(db_path):
@@ -117,7 +118,17 @@ def column_catalog(db_path: Path) -> dict[str, set[str]]:
 
 
 def validate_sql(sql: str, allowed_tables: set[str], columns: dict[str, set[str]] | None = None) -> exp.Expression:
-    """Parse and authorise one statement; raise when it is not a safe read."""
+    """解析并校验一条语句；不是安全的只读查询就抛异常。
+
+    参数：
+        sql: 待校验的 SQL。
+        allowed_tables: 允许访问的表名集合。
+        columns: 真实列名目录，用于识破伪列名。
+    返回：
+        None；通过校验时正常返回。
+    异常：
+        SqlSyntaxError / SqlSchemaError / SqlRejected。
+    """
     if not isinstance(sql, str) or not sql.strip():
         raise SqlSyntaxError("SQL 为空。")
     if len(sql) > MAX_SQL_LENGTH:
@@ -211,7 +222,17 @@ def execute_readonly_sql(
     max_rows: int = MAX_ROWS,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SqlRows:
-    """Validate, execute and return a bounded result set."""
+    """校验、执行，并返回有行数上限的结果集。
+
+    参数：
+        db_path: 工作区数据库路径。
+        sql: 已通过的查询。
+        params: 绑定参数。
+    返回：
+        含列名、行、行数与耗时的结果对象。
+    异常：
+        SqlFailure（执行失败或超时）。
+    """
     allowed = {name.casefold() for name in (allowed_tables or user_tables(db_path))}
     catalog = column_catalog(db_path)
     validate_sql(sql, allowed, catalog)
@@ -240,7 +261,7 @@ def execute_readonly_sql(
         if message.startswith(("near ", "incomplete input", "syntax error")):
             raise SqlFailure("syntax", message) from exc
         raise SqlFailure("service", message) from exc
-    except ValueError as exc:  # wrong parameter count
+    except ValueError as exc:  # 参数个数不对
         raise SqlFailure("schema", str(exc)) from exc
 
     elapsed = round((time.monotonic() - started) * 1000)
@@ -257,7 +278,13 @@ def execute_readonly_sql(
 
 
 def classify(exc: Exception) -> tuple[str, str]:
-    """Map an exception to ``(status, code)`` for the agent's routing."""
+    """把异常映射成「状态 + 错误码」，供上层决定是否重试。
+
+    参数：
+        exc: 捕获到的异常。
+    返回：
+        (status, code) 二元组。
+    """
     if isinstance(exc, SqlRejected):
         return "rejected", "security_blocked"
     if isinstance(exc, SqlSchemaError):

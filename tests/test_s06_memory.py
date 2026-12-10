@@ -1,4 +1,4 @@
-"""Metric memory: the definition that makes repeated questions agree."""
+"""指标记忆：让同一个问题得到同一个答案的口径定义。"""
 
 import sqlite3
 from pathlib import Path
@@ -42,7 +42,7 @@ def test_memory_survives_a_missing_database(tmp_path):
 def test_extract_measure_keeps_only_unambiguous_aggregations():
     assert extract_measure('SELECT SUM("price") FROM t', "销售额") == "SUM(price)"
     assert extract_measure('SELECT SUM(o."payment_value") FROM t o', "销售额") == "SUM(payment_value)"
-    # price * quantity needs the intent, so it is skipped rather than guessed
+    # price * quantity 需要业务意图，宁可不记也不猜
     assert extract_measure("SELECT SUM(price * quantity) FROM t", "销售额") is None
     assert extract_measure("SELECT COUNT(DISTINCT order_id) FROM t", "订单量") == "COUNT(DISTINCT order_id)"
     assert extract_measure("SELECT COUNT(*) FROM t", "订单量") == "COUNT(*)"
@@ -74,7 +74,7 @@ def test_extract_filter_ignores_dates_and_returns_adoption_candidates():
         "WHERE substr(o.order_purchase_timestamp, 1, 7) BETWEEN '2017-08' AND '2018-01' "
         "AND o.order_status = 'delivered'"
     )
-    # Only the status survives; the date range belongs to one question.
+    # 只有状态过滤被保留；日期范围属于某一次具体提问。
     assert extract_filter(sql) == "order_status = 'delivered'"
     assert extract_filter("SELECT SUM(price) FROM t") == ""
     assert extract_filter("not sql") == ""

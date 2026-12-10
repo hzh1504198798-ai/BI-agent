@@ -1,4 +1,4 @@
-"""MCP: external tool discovery, the read-only policy, and supervisor routing."""
+"""MCP：外部工具发现、只读策略与主管路由。"""
 
 import pytest
 
@@ -32,7 +32,7 @@ def test_a_read_only_tool_can_be_called():
     tool = next(item for item in discover() if item.name == "fx_rate")
     output = call_tool(tool, {"currency": "USD", "amount": 100})
     assert "710.00 CNY" in output
-    # The server confines paths to the project directory.
+    # 服务器会把路径限制在项目目录内。
     listing = next(item for item in discover() if item.name == "list_data_files")
     assert "data/samples" in call_tool(listing, {"directory": "data/samples/shop"})
 
@@ -46,7 +46,7 @@ def test_write_looking_tools_are_refused():
 
 
 def test_the_server_refuses_paths_outside_the_project():
-    """A traversal attempt must come back as text, never as a file read or a crash."""
+    """越界尝试必须以文本形式返回，既不读到文件，也不崩溃。"""
     tools = {tool.name: tool for tool in discover()}
     refused = call_tool(tools["read_csv_head"], {"path": "../../etc/passwd"})
     assert "找不到文件" in refused
@@ -58,7 +58,7 @@ def test_the_server_refuses_paths_outside_the_project():
 def test_available_tools_are_cached():
     first = available_tools()
     second = available_tools()
-    assert first is second  # same list object: discovery did not run twice
+    assert first is second  # 是同一个列表对象：说明没有重复发现
 
 
 def test_the_supervisor_routes_a_question_to_an_external_tool(hr_workspace):

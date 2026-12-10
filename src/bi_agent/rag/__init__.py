@@ -1,4 +1,4 @@
-"""Retrieval-Augmented Generation layer: embeddings, Chroma indexes, retrieval."""
+"""检索增强层：嵌入后端、Chroma 索引与混合检索。"""
 
 from bi_agent.rag.embedding import (
     DashScopeEmbedder,

@@ -1,9 +1,8 @@
-"""Data health check.
+"""数据体检：建库之后立刻跑一次，回答三个问题——数据有什么问题、
+哪些列可以当作指标、哪些表能关联起来。
 
-Runs right after a workspace is built and turns the profile into three things:
-what is wrong with the data, which columns could serve as a metric, and which
-tables can be joined. The metric suggestions are the first thing the memory layer
-needs, and the ambiguities are exactly the questions worth asking the user once.
+指标建议正是记忆层最需要的输入；而其中的歧义（两个金额列），
+恰好就是值得问用户一次的地方。
 """
 
 from dataclasses import dataclass, field
@@ -12,8 +11,8 @@ from bi_agent.ingestion.profiler import ColumnProfile, TableProfile
 
 NUMERIC_TYPES = {"integer", "number", "real"}
 
-# These tokens mark identifiers, sequence numbers and codes: they never serve as
-# a measure, and a "text column holding numbers" warning on a zip code is noise.
+# 这些词标记的是标识符、序号和编码：它们永远不会是度量值；
+# 对邮编提示「文本列存了数字」也是噪音，所以一并排除。
 IDENTIFIER_TOKENS = {
     "id", "code", "zip", "prefix", "sequential", "installment", "installments",
     "number", "num", "no", "count", "year", "month", "day", "latitude", "longitude",
@@ -25,7 +24,7 @@ MEASURE_HINTS: dict[str, tuple[str, ...]] = {
     "毛利": ("毛利", "profit", "margin", "利润"),
 }
 
-# Higher score wins when several columns look like the same measure.
+# 多列都像同一个指标时，得分高的胜出。
 NAME_PRIORITY = {
     "sales": 5, "销售额": 5, "total_sales": 5, "revenue": 5, "gmv": 5,
     "amount": 4, "total_amount": 4, "金额": 4, "payment_value": 3, "payment": 3,
@@ -35,7 +34,7 @@ NAME_PRIORITY = {
 
 @dataclass(frozen=True)
 class HealthIssue:
-    severity: str          # info | warn
+    severity: str          # 严重程度：info（提示）｜warn（需要处理）
     table: str
     message: str
 
@@ -180,7 +179,13 @@ def audit(profiles: list[TableProfile]) -> HealthReport:
 
 
 def format_report(report: HealthReport) -> str:
-    """Render the audit as the short, scannable text shown in the UI and answers."""
+    """把体检结果渲染成短小、可扫读的文本，用于界面与问答。
+
+    参数：
+        report: 体检结果。
+    返回：
+        多行文本，包含问题、时间覆盖、建议口径与可关联线索。
+    """
     lines = [f"数据体检：{report.headline()}。"]
     problems = [issue for issue in report.issues if issue.severity == "warn"]
     notes = [issue for issue in report.issues if issue.severity == "info"]

@@ -1,9 +1,7 @@
-"""RAG + SQL specialist subgraph.
+"""SQL 取数专员子图：检索表结构 → 生成 SQL → 只读校验 → 执行，失败则重写。
 
-The subgraph owns the whole retrieval-to-rows path and never leaks its repair
-attempts into the caller's state or prompt: it takes a question and returns
-either clean rows or one classified failure. Retries are bounded and only ever
-happen for repairable problems - a policy rejection is final.
+这个子图只负责「把问题变成一条能安全执行的查询」，
+统计口径与图表由分析专员处理。
 """
 
 import json
@@ -64,7 +62,7 @@ class SqlAgentState(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class SqlAgentResult:
-    status: str                      # ok | clarify | rejected | error
+    status: str                      # 状态取值：ok（成功）｜clarify（需要补充）｜rejected（拒答）｜error（出错）
     question: str
     sql: str = ""
     params: tuple = ()
@@ -81,7 +79,13 @@ class SqlAgentResult:
 
 
 def _schema_block(rag: RagContext) -> str:
-    """Only table facts matter for SQL; documents explain business rules."""
+    """只把表结构事实交给写 SQL 的模型；文档解释的是业务规则，不放这里。
+
+    参数：
+        rag: 检索结果，含表结构片段。
+    返回：
+        拼接好的表结构文本；为空时返回占位说明。
+    """
     if rag.tables:
         return rag.render(max_chars=2600)
     if rag.docs:
@@ -167,7 +171,17 @@ def build_sql_subgraph(
     trace_path: Path | None = None,
     max_attempts: int = MAX_ATTEMPTS,
 ):
-    """Compile the retrieval -> generation -> guard -> execution subgraph."""
+    """编译取数子图：检索 → 生成 → 校验 → 执行（失败回到生成）。
+
+    参数：
+        model: 语言模型。
+        workspace_dir: 工作区根目录。
+        embedder / embedder_status: 向量化后端及其状态。
+        trace_path: 追踪文件路径。
+        max_attempts: 最多尝试次数，超过后停止重写。
+    返回：
+        可执行的 LangGraph 子图。
+    """
 
     def retrieve_node(state: SqlAgentState) -> dict:
         started = time.monotonic()
@@ -182,8 +196,8 @@ def build_sql_subgraph(
         tables = sorted({hit.table_name for hit in rag.tables})
         notes = list(state.get("notes", []))
         if not tables:
-            # Retrieval is a ranking device, not a gate: with a small schema, hand
-            # the planner every table rather than refusing a legitimate question.
+            # 检索只用来排序，不当作过滤器：表结构不大时，把全部表都交给模型，
+            # 而不是因为没被检索到就拒绝一个本来合理的问题。
             available = sorted(user_tables(db_path))
             if available:
                 profiles = {profile.table_name: profile for profile in read_profiles(db_path)}
@@ -362,7 +376,21 @@ def run_sql_agent(
     attribution: bool = False,
     metric_hints: dict[str, str] | None = None,
 ) -> SqlAgentResult:
-    """Run the SQL specialist once and return a clean, typed result."""
+    """运行一次取数专员，返回结构化的查询结果。
+
+    参数：
+        question: 要取数的问题。
+        model: 语言模型。
+        workspace_id / workspace_dir / db_path: 工作区标识与数据库路径。
+        embedder / embedder_status: 向量化后端及其状态。
+        trace_path / trace_id: 追踪落点与编号。
+        max_attempts: 最多尝试次数。
+        detail: 是否返回明细行（供后续统计）。
+        attribution: 是否按「维度 + 月份」分组，用于解释变化原因。
+        metric_hints: 已确认的指标口径，作为硬约束写进提示词。
+    返回：
+        SqlAgentResult，含 SQL、结果、尝试次数与错误信息。
+    """
     if not question.strip():
         return SqlAgentResult("clarify", question, error_message="问题为空。")
     graph = build_sql_subgraph(

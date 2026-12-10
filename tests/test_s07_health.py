@@ -1,4 +1,4 @@
-"""Data health audit and the skills that expose it."""
+"""数据体检，以及对外暴露它的技能。"""
 
 from bi_agent.ingestion.health import MetricSuggestion, audit, format_report
 from bi_agent.ingestion.profiler import ColumnProfile, TableProfile
@@ -56,7 +56,7 @@ def test_audit_flags_nulls_and_suggests_the_measure():
 
 
 def test_identifier_columns_are_never_treated_as_measures():
-    """payment_sequential and zip codes are not money."""
+    """payment_sequential 和邮编都不是金额。"""
     profiles = [
         _table(
             "payments",

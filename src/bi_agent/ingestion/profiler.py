@@ -1,8 +1,7 @@
-"""Automatic schema profiling and relationship inference.
+"""自动结构剖析与关联推断。
 
-The profile is what the model actually sees instead of raw rows: types, blank
-rates, value ranges, a few samples and candidate joins. It is persisted into the
-workspace database so retrieval can run without rescanning every table.
+建库时把每张表的行数、空值率、类型、取值域记录下来，
+之后写 SQL、做体检、做归因都直接读这份剖析，不必反复扫全表。
 """
 
 import json
@@ -34,7 +33,13 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 
 def _column_catalog(db: sqlite3.Connection) -> dict[str, dict]:
-    """Read the ingest-time column catalog written by the table loader."""
+    """读取建库时写入的列名目录。
+
+    参数：
+        db: 数据库连接。
+    返回：
+        {表名: {列名}} 字典。
+    """
     try:
         rows = db.execute("SELECT table_name, source, original_name, columns_json, row_count FROM _bi_tables").fetchall()
     except sqlite3.DatabaseError:
@@ -55,7 +60,15 @@ def _column_catalog(db: sqlite3.Connection) -> dict[str, dict]:
 
 
 def _logical_type(kind: str | None, declared: str, name: str) -> str:
-    """Carry the ingest-time kind through, because dates are stored as TEXT."""
+    """沿用建库时推断出的逻辑类型，因为日期在库里仍是文本。
+
+    参数：
+        kind: 建库时记录的类型。
+        declared: 库里的声明类型。
+        name: 列名。
+    返回：
+        逻辑类型字符串。
+    """
     kind = (kind or "").casefold()
     if kind == "date":
         return "date"
@@ -119,7 +132,15 @@ def _profile_table(db: sqlite3.Connection, table_name: str, declared: list[dict]
 
 
 def _overlaps(db: sqlite3.Connection, left: str, left_column: str, right: str, right_column: str) -> bool:
-    """Cheap existence probe: do the two columns actually share a value?"""
+    """轻量探测：两列是否真的存在相同的取值。
+
+    参数：
+        db: 数据库连接。
+        left / left_column: 左表与左列。
+        right / right_column: 右表与右列。
+    返回：
+        True 表示至少有一个值能对应上。
+    """
     try:
         found = db.execute(
             f"SELECT 1 FROM {quote_ident(left)} AS a "
@@ -132,7 +153,14 @@ def _overlaps(db: sqlite3.Connection, left: str, left_column: str, right: str, r
 
 
 def infer_joins(db: sqlite3.Connection, profiles: list[TableProfile]) -> list[JoinHint]:
-    """Join candidates: identical identifier-shaped column names across tables."""
+    """关联候选：名字相同且形如标识符的列，再抽样验证取值确实能对上。
+
+    参数：
+        db: 数据库连接。
+        profiles: 各表剖析结果。
+    返回：
+        JoinHint 列表。
+    """
     by_name: dict[str, list[tuple[str, ColumnProfile]]] = {}
     for profile in profiles:
         for column in profile.columns:
@@ -190,7 +218,13 @@ def attach_join_hints(profiles: list[TableProfile], hints: list[JoinHint]) -> li
 
 
 def profile_database(db_path: Path) -> list[TableProfile]:
-    """Profile every ingested user table of a workspace database."""
+    """剖析工作区里每一张用户表。
+
+    参数：
+        db_path: 工作区数据库路径。
+    返回：
+        TableProfile 列表。
+    """
     with closing(connect(db_path)) as db:
         catalog = _column_catalog(db)
         names = [
@@ -252,10 +286,12 @@ def _as_json(profile: TableProfile) -> dict:
 
 
 def read_profiles(db_path: Path) -> list[TableProfile]:
-    """Read persisted profiles. Recomputes when an older workspace lacks them.
+    """读取已保存的剖析结果；老工作区缺少剖析时重新计算。
 
-    A workspace can disappear while a browser session still points at it, so a
-    missing database is "no tables" rather than an exception.
+    参数：
+        db_path: 工作区数据库路径。
+    返回：
+        TableProfile 列表；数据库不存在时返回空列表。
     """
     db_path = Path(db_path)
     if not db_path.is_file():
@@ -299,7 +335,13 @@ def read_profiles(db_path: Path) -> list[TableProfile]:
 
 
 def schema_text(profile: TableProfile) -> str:
-    """High-density text used both for embedding and for prompt context."""
+    """把一张表压成高密度文本，既用于向量化，也用于提示词。
+
+    参数：
+        profile: 表剖析结果。
+    返回：
+        文本描述。
+    """
     lines = [f"表 {profile.table_name}（来源 {profile.source}，{profile.row_count} 行）"]
     if profile.original_name and profile.original_name != profile.source:
         lines.append(f"原始名称：{profile.original_name}")

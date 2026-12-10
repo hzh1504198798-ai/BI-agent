@@ -1,9 +1,7 @@
-"""Embedding providers with an offline fallback.
+"""向量化后端，带离线兜底。
 
-Why two backends: DeepSeek has no embedding endpoint, so vector search depends on
-a third party (Aliyun DashScope). A missing key or an exhausted quota must not
-block ingestion, indexing, tests or a demo. The local provider is deterministic,
-needs no network and keeps the pipeline honest about what is degraded.
+优先使用在线嵌入服务；不可用时降级为本地字符 n-gram 哈希，
+并把「是否降级、为什么降级」记录下来，避免悄悄降低检索质量。
 """
 
 import hashlib
@@ -25,7 +23,7 @@ CJK_RUN = re.compile(r"[\u3400-\u9fff]+")
 
 
 class EmbeddingError(RuntimeError):
-    """An embedding provider could not produce vectors."""
+    """向量化后端无法产出向量。"""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -35,7 +33,7 @@ class EmbeddingError(RuntimeError):
 
 @dataclass(frozen=True)
 class EmbedderStatus:
-    """What the pipeline actually used, and why."""
+    """记录整条链路实际用了什么、为什么。"""
 
     backend: str
     configured: str
@@ -77,12 +75,7 @@ def _tokens(text: str) -> Counter:
 
 
 class LocalHashingEmbedder:
-    """Signed feature hashing over character n-grams.
-
-    Deterministic across processes (blake2b, never Python's salted ``hash``), so
-    indexes and tests reproduce exactly. Good for keyword-level recall in Chinese
-    and English; it does not model synonyms.
-    """
+    """基于字符 n-gram 的带符号特征哈希，纯本地、结果确定。"""
 
     name = "local"
 
@@ -129,7 +122,7 @@ def _classify(exc: Exception) -> EmbeddingError:
 
 
 class DashScopeEmbedder:
-    """Aliyun DashScope embeddings over its OpenAI-compatible endpoint."""
+    """调用阿里云 DashScope 的 OpenAI 兼容接口获取向量。"""
 
     name = "dashscope"
 
@@ -172,7 +165,7 @@ class DashScopeEmbedder:
                 )
                 ordered = sorted(response.data, key=lambda item: item.index)
                 return [list(item.embedding) for item in ordered]
-            except Exception as exc:  # provider SDK raises many types
+            except Exception as exc:  # 服务商 SDK 会抛出多种不同类型的异常
                 error = _classify(exc)
                 last = error
                 retryable = error.code in {"rate_limit", "service", "connection"}
@@ -198,7 +191,13 @@ def build_embedder(
     dimensions: int = DEFAULT_DIMENSIONS,
     client=None,
 ) -> EmbeddingProvider:
-    """Construct a provider without probing it."""
+    """只构造后端，不做可用性探测。
+
+    参数：
+        由配置决定使用在线还是本地。
+    返回：
+        嵌入后端实例。
+    """
     backend = (backend or "auto").casefold()
     if backend == "local":
         return LocalHashingEmbedder(dimensions)
@@ -211,7 +210,13 @@ def build_embedder(
 
 
 def probe(embedder: EmbeddingProvider) -> EmbedderStatus:
-    """Prove the provider works with one tiny call, then fall back if it does not."""
+    """用一次极小的调用证明后端可用，失败则降级。
+
+    参数：
+        embedder: 待验证的后端。
+    返回：
+        可用时返回原后端，否则返回本地兜底后端。
+    """
     if embedder.name == "local":
         return EmbedderStatus(
             backend="local",
@@ -268,7 +273,13 @@ def _cached_prepare(backend: str, api_key: str, base_url: str, model: str, dimen
 
 
 def prepare_embedder(config, *, use_cache: bool = True) -> tuple[EmbeddingProvider, EmbedderStatus]:
-    """Pick and verify the embedding backend for this configuration."""
+    """按当前配置挑选并验证嵌入后端。
+
+    参数：
+        config: 全局配置。
+    返回：
+        (嵌入后端, 状态说明)。
+    """
     dimensions = int(getattr(config, "embedding_dimensions", DEFAULT_DIMENSIONS) or DEFAULT_DIMENSIONS)
     args = (
         getattr(config, "embedding_backend", "auto"),

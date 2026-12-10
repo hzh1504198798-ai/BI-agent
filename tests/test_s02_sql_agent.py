@@ -1,4 +1,4 @@
-"""S2 acceptance: read-only guard and the RAG + SQL specialist subgraph."""
+"""S2 验收：只读 SQL 护栏，以及取数专员子图。"""
 
 import pytest
 
@@ -19,7 +19,7 @@ from bi_agent.tools.sql_guard import (
 
 
 class RecordingModel:
-    """Returns scripted payloads and keeps every prompt it received."""
+    """按预设返回内容作答，并记录收到的每一次提示词，便于断言。"""
 
     def __init__(self, payloads):
         self.payloads = list(payloads)
@@ -76,7 +76,7 @@ def test_guard_rejects_policy_violations(hr_workspace, sql):
 
 
 def test_guard_rejects_unknown_columns_instead_of_summing_a_string(hr_workspace):
-    """SQLite turns an unknown "quoted" identifier into a string literal."""
+    """SQLite 会把不认识的 "引号标识符" 当字符串常量处理，导致静默的 0。"""
     config, build = hr_workspace
     employees = table_with(build, "monthly_salary")
     allowed = user_tables(build.workspace.db_path)
@@ -160,7 +160,7 @@ def test_sql_agent_repairs_a_bad_column_once(hr_workspace):
     assert result.attempts == 2
     assert round(float(result.result.rows[0][0]), 2) == 804500.00
     assert "previous attempt failed" in model.prompts[1]
-    assert "salary" in model.prompts[1]  # the failing column is quoted back to the model
+    assert "salary" in model.prompts[1]  # 出错的列名会被原样回传给模型
 
 
 def test_sql_agent_stops_at_the_retry_limit(hr_workspace):
@@ -230,7 +230,7 @@ def test_prompt_carries_schema_but_not_raw_rows(hr_workspace):
     prompt = build_prompt("有多少员工", rag, [employees])
     assert employees in prompt
     assert "有多少员工" in prompt
-    assert "_bi_" in prompt  # the rule forbidding metadata tables is stated
+    assert "_bi_" in prompt  # 提示词里明确写了禁止访问元数据表
     assert "张伟" not in prompt
 
 

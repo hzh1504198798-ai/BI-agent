@@ -189,7 +189,7 @@ def _compare_month_range(state: AgentState, db_path: Path, trace_path: Path | No
     if plan.comparison == "previous_year" or plan.dimension in {"state", "category"}:
         return _new_response(state, "clarify", "多月对比支持逐月环比。同比或按州、品类归因请指定一个月份。")
     months = [month for month in state["covered_months"] if plan.start_month <= month <= plan.end_month]
-    # Each item-level query has its own execution deadline. Payment queries already use the orders view.
+    # 每个明细查询都有自己的执行时限；支付口径已经借助订单视图聚合，一次可以覆盖更多月份。
     window = len(months) if plan.metric == "payments" else MONTHS_PER_ITEMS_QUERY
     records, queries = [], []
     try:

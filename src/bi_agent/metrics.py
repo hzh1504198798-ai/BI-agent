@@ -55,7 +55,13 @@ def supported_dimension(plan: QueryPlan, profile: dict | None = None) -> bool:
 
 
 def generate_sql(plan: QueryPlan, *, use_order_view: bool = False) -> Evidence:
-    """Compile a validated business plan into parameterized SQLite SQL."""
+    """把已经校验过的业务查询计划编译成带参数的 SQLite 语句。
+
+    参数：
+        plan: 查询计划（指标、维度、时间范围、过滤条件）。
+    返回：
+        可执行的 SQL 与参数字典。
+    """
     item_grain = plan.metric != "payments" and not use_order_view
     view = "bi_items" if item_grain else "bi_orders"
     label = {

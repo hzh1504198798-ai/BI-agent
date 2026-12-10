@@ -1,8 +1,7 @@
-"""Skills: deterministic capabilities the assistant can invoke by intent.
+"""技能：可被意图直接触发的确定性能力。
 
-A skill is not a prompt. It is a fixed procedure with a fixed output, so it can be
-tested and demonstrated. The supervisor picks the matching skill before it asks a
-model anything, which keeps the behaviour reproducible.
+技能不是提示词，而是固定流程加固定输出，
+因此可以被测试，也可以在现场稳定演示。
 """
 
 from dataclasses import dataclass

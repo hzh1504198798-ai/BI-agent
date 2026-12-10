@@ -1,9 +1,6 @@
-"""Analyst + Viz specialist subgraph.
+"""分析与图表专员子图：按结果形状选择计算方式，再画图并校验数字。
 
-Preferred path: deterministic functions that are cheap, pure and provable.
-Fallback path: model-written pandas executed in the restricted sandbox, used
-only when the question needs a statistic we did not hardcode. Either way the
-numbers are re-checked before the result leaves the subgraph.
+能算的用确定性统计直接算，只有确实需要自定义口径时才走受限代码执行。
 """
 
 import json
@@ -56,9 +53,9 @@ class AnalystState(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class AnalystResult:
-    status: str                     # ok | error
+    status: str                     # 状态取值：ok（成功）｜error（出错）
     analysis: AnalysisResult | None
-    route: str                      # deterministic | sandbox
+    route: str                      # 计算路径：deterministic（确定性统计）｜sandbox（受限代码执行）
     error: str = ""
     notes: tuple[str, ...] = ()
 
@@ -73,7 +70,14 @@ def _allowed_values(bundle: AnalysisBundle) -> list[float]:
 
 
 def build_analyst_subgraph(model: Model | None = None, *, trace_path=None):
-    """Compile route -> compute|sandbox -> chart -> verify."""
+    """编译分析子图：判断计算方式 → 计算或沙箱 → 画图 → 校验数字。
+
+    参数：
+        model: 语言模型。
+        trace_path: 追踪文件路径。
+    返回：
+        可执行的 LangGraph 子图。
+    """
 
     def route_node(state: AnalystState) -> dict:
         question = state.get("question", "")
@@ -144,14 +148,14 @@ def build_analyst_subgraph(model: Model | None = None, *, trace_path=None):
                     trace_path, state.get("trace_id", ""), "analyst_sandbox", status=exc.code,
                     attempt=attempt, elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
-            except Exception as exc:  # provider or parsing failure
+            except Exception as exc:  # 模型服务不可用，或返回的代码结构不合法
                 error = str(exc)
                 record_event(
                     trace_path, state.get("trace_id", ""), "analyst_sandbox", status="model_error", attempt=attempt,
                 )
                 break
 
-        # Never fail the whole request over an optional path.
+        # 这只是一条可选路径，不能因为它失败就整轮请求失败。
         frame = to_frame(state.get("columns", ()), state.get("rows", ()))
         bundle = analyse(frame, question)
         notes = list(state.get("notes", []))
@@ -223,7 +227,16 @@ def run_analyst(
     trace_path=None,
     trace_id: str = "",
 ) -> AnalystResult:
-    """Analyse one query result and return a chart-ready analysis."""
+    """分析一次查询结果，返回可直接展示的结论与图表。
+
+    参数：
+        question: 用户原话，用来决定同比/环比等措辞。
+        result: 取数结果。
+        model: 语言模型。
+        trace_path / trace_id: 追踪落点与编号。
+    返回：
+        AnalystResult，含结论、明细、指标、校验结果与图表配置。
+    """
     if result is None or not result.rows:
         return AnalystResult("error", None, "deterministic", "没有可供分析的数据。")
     graph = build_analyst_subgraph(model, trace_path=trace_path)

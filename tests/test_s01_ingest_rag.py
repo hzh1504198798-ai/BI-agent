@@ -1,4 +1,4 @@
-"""S1 acceptance: universal ingestion, schema profiling and the RAG base layer."""
+"""S1 验收：通用数据接入、结构剖析与检索基础层。"""
 
 import shutil
 import sqlite3
@@ -68,8 +68,8 @@ def test_csv_ingest_types_and_profile(tmp_path):
 
     employees = result.tables[0]
     kinds = {column.name: column.logical_type for column in employees.columns}
-    assert kinds["员工编号"] == "identifier"  # codes keep their text form
-    assert kinds["入职日期"] == "date"        # stored as TEXT but logically a date
+    assert kinds["员工编号"] == "identifier"  # 编码类字段保持文本形态
+    assert kinds["入职日期"] == "date"        # 库里存为 TEXT，但逻辑上是日期
     assert kinds["月薪"] == "number"
     assert kinds["在职状态"] == "text"
     assert employees.row_count == 3
@@ -314,7 +314,7 @@ def test_documents_are_persisted_for_offline_retrieval(tmp_path):
 
 
 def test_month_only_dates_keep_their_granularity(tmp_path):
-    """A 月份 column must stay ``YYYY-MM``, not become the first day of the month."""
+    """只有月份的列必须保持 ``YYYY-MM``，不能被补成某月 1 日。"""
     payload = "月份,销售额\n2023-12,100\n2024-01,120\n2024-02,90\n".encode("utf-8")
     result = ingest_tabular_files([("monthly.csv", payload)], tmp_path / "month.db")
     column = next(c for c in result.tables[0].columns if c.name == "月份")
@@ -349,7 +349,9 @@ def _has_column(db, table: str, column: str) -> bool:
 
 @pytest.mark.skipif(not HR_DIR.is_dir(), reason="HR sample data is not present")
 def test_cross_domain_hr_workspace_builds_profiles_and_indexes(tmp_path):
-    """Second industry end to end: two CSVs, a two-sheet workbook and a policy doc."""
+    """第二个行业的端到端验证：两张 CSV、一个双工作表 Excel 和一份制度文档，
+    应当建出可剖析、可检索、可提问的工作区。
+    """
     files = [
         (f"hr/{path.name}", path.read_bytes())
         for path in sorted(HR_DIR.iterdir())
@@ -358,7 +360,7 @@ def test_cross_domain_hr_workspace_builds_profiles_and_indexes(tmp_path):
     config = make_config(tmp_path)
     build = create_workspace(files, config)
 
-    assert build.workspace.table_count == 4  # employees, departments, 2 expense sheets
+    assert build.workspace.table_count == 4  # 员工表、部门表、两份费用工作表
     assert build.workspace.doc_count >= 1
     assert build.workspace.index_status == "ok"
     assert build.workspace.index_chunks["schema_chunks"] == 4

@@ -1,8 +1,7 @@
-"""Universal multi-agent workbench.
+"""通用多智能体工作台。
 
-One page that owns the whole loop: upload tables and documents, build the
-workspace, ask a question, then inspect the answer, the execution flow, the
-chart, the rows and the evidence that produced them.
+一个页面承载完整闭环：上传表格与文档、建立工作区、提问，
+然后查看结论、执行流、图表、明细与依据。
 """
 
 import csv
@@ -41,7 +40,11 @@ MAX_TURNS = 6
 
 
 def _render_create_form(config: Config) -> None:
-    """Upload + name + explicit create. Lives in the sidebar."""
+    """上传、命名、显式建库，放在侧栏里。
+
+    参数：
+        config: 全局配置。
+    """
     st.caption("表格与文档在同一个入口选择，按扩展名自动分流：CSV / TSV / XLSX 建表，TXT / Markdown 作为业务文档。")
     mode = st.radio("上传方式", ["选择文件", "选择整个文件夹"], key="universal_upload_mode")
     if mode == "选择文件":
@@ -76,7 +79,7 @@ def _render_create_form(config: Config) -> None:
             except SourceError as exc:
                 st.error(str(exc))
                 return
-            except Exception as exc:  # never lose the UI over one bad file
+            except Exception as exc:  # 不能因为一个坏文件就让整个页面崩掉
                 st.error(f"建库失败：{exc}")
                 return
         st.session_state.universal_active = build.workspace.workspace_id
@@ -119,7 +122,14 @@ def _render_workspace_actions(config: Config, workspace: WorkspaceSummary) -> No
 
 
 def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> WorkspaceSummary | None:
-    """Workspace navigation, mirroring the left rail of a chat product."""
+    """工作区导航栏，布局参考聊天产品的左侧栏。
+
+    参数：
+        config: 全局配置。
+        summaries: 已有工作区列表。
+    返回：
+        当前选中的工作区；没有工作区时返回 None。
+    """
     with st.sidebar:
         st.markdown("### 工作区")
         if st.button("＋ 新建工作区", key="universal_new_toggle", use_container_width=True):
@@ -136,7 +146,7 @@ def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> Worksp
         labels = {item.workspace_id: item.name for item in summaries}
         stored = st.session_state.get("universal_active")
         if stored is not None and stored not in ids:
-            # The widget is created below, so the stale key is safe to drop here.
+            # 控件在下面才创建，因此这里可以安全地清掉失效的旧值。
             st.session_state.pop("universal_active", None)
         chosen = st.radio(
             "选择一个工作区",
@@ -156,10 +166,10 @@ def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> Worksp
 
 
 def _render_mcp_tools() -> None:
-    """External tools discovered over MCP; the list is cached for a few minutes."""
+    """展示通过 MCP 发现的外部工具；列表带缓存。"""
     try:
         tools = available_tools()
-    except Exception as exc:  # an unreachable server must not break the page
+    except Exception as exc:  # 服务器连不上时，页面不能跟着坏掉
         with st.expander("外部工具（MCP）"):
             st.caption(f"发现失败：{exc}")
         return
@@ -333,7 +343,7 @@ def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
                     trace_id=uuid4().hex,
                     history=history,
                 )
-            except Exception as exc:  # a vanished workspace must not blow up the page
+            except Exception as exc:  # 工作区被删掉时，页面不能直接报错
                 st.error(f"分析未能完成：{exc}")
                 return
         st.session_state.universal_answer = response
@@ -349,7 +359,13 @@ def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
 
 
 def _conversation(workspace_id: str) -> list[dict]:
-    """Short-term memory: the turns of this workspace, kept in the session."""
+    """短期记忆：当前工作区最近几轮的问答，存在会话里。
+
+    参数：
+        workspace_id: 工作区编号。
+    返回：
+        轮次列表。
+    """
     store = st.session_state.setdefault("universal_history", {})
     return list(store.get(workspace_id, []))
 
@@ -373,7 +389,11 @@ def _render_history(workspace: WorkspaceSummary) -> None:
 
 
 def _render_memory_panel(workspace: WorkspaceSummary) -> None:
-    """Long-term memory: the metric definitions frozen for this workspace."""
+    """长期记忆：为这个工作区冻结下来的指标口径。
+
+    参数：
+        workspace: 当前工作区。
+    """
     db_path = Path(workspace.db_path)
     remembered = load_metrics(db_path)
     st.markdown("**指标口径（记忆）**")
@@ -424,11 +444,15 @@ def _render_memory_panel(workspace: WorkspaceSummary) -> None:
 
 
 def _render_health(workspace: WorkspaceSummary) -> None:
-    """The audit runs on the stored profile, so it costs one small read."""
+    """数据体检；直接读已保存的剖析，只需一次很小的读取。
+
+    参数：
+        workspace: 当前工作区。
+    """
     db_path = Path(workspace.db_path)
     try:
         report = audit_workspace(db_path)
-    except Exception as exc:  # a corrupt profile must not hide the workbench
+    except Exception as exc:  # 剖析数据损坏也不能让工作台无法显示
         st.caption(f"体检暂时不可用：{exc}")
         return
     with st.expander(f"数据体检 · {report.headline()}"):

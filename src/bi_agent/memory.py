@@ -1,9 +1,8 @@
-"""Workspace memory: confirmed metric definitions.
+"""工作区记忆：已确认的指标口径。
 
-The same business word ("销售额") can be computed from several columns. If the
-model re-decides on every question the same question yields different totals, so
-the first successful definition is frozen in the workspace database and injected
-into every later query plan. A user edit always wins over automatic capture.
+同一个业务词（例如「销售额」）可能对应多个金额列。如果每次都让模型
+重新决定，同一个问题就会给出不同的数；所以第一次用到的定义会被冻结，
+并在之后的每次查询里作为硬约束注入。人工修改永远优先于自动捕获。
 """
 
 import json
@@ -31,9 +30,9 @@ TERM_ALIASES: dict[str, tuple[str, ...]] = {
 class MetricMemory:
     term: str
     expression: str
-    source: str = "auto"     # auto | user
+    source: str = "auto"     # 来源：auto（自动捕获）｜user（人工确认）
     version: int = 1
-    filter: str = ""         # e.g. "order_status = 'delivered'"
+    filter: str = ""         # 例如 "order_status = 'delivered'"
 
     def describe(self) -> str:
         if self.filter:
@@ -42,7 +41,7 @@ class MetricMemory:
 
     @property
     def hint(self) -> str:
-        """The definition without the term, ready to paste into a prompt."""
+        """返回不含指标名的定义文本，可直接粘进提示词。"""
         if self.filter:
             return f"{self.expression} WHERE {self.filter}"
         return self.expression
@@ -108,7 +107,13 @@ def forget(db_path: Path, term: str) -> bool:
 
 
 def detect_terms(question: str) -> list[str]:
-    """Canonical business terms mentioned in the question, in a stable order."""
+    """找出问题里提到的标准业务词，并按固定顺序返回。
+
+    参数：
+        question: 用户原话。
+    返回：
+        标准词列表，例如 ["销售额", "订单量"]。
+    """
     lowered = question.casefold()
     found = [term for term, aliases in TERM_ALIASES.items() if any(alias.casefold() in lowered for alias in aliases)]
     return found
@@ -127,11 +132,16 @@ def _first_column(node) -> str | None:
 
 
 def extract_measure(sql: str, term: str) -> str | None:
-    """Freeze the aggregation the query actually used for ``term``.
+    """从实际执行的 SQL 里，反推该指标用的聚合算法并冻结。
 
-    Only plain-column aggregations are captured: ``SUM(price * quantity)`` cannot be
-    written as a single expression without knowing the intent, so it is skipped
-    rather than guessed.
+    只记录「对一个普通列做聚合」的情况；像 SUM(价格×数量) 这种
+    需要业务语义才能写成一行的表达式，宁可跳过也不猜。
+
+    参数：
+        sql: 已执行的查询。
+        term: 业务词，决定找 SUM 还是 COUNT。
+    返回：
+        形如 "SUM(price)" 的表达式；无法确定时返回 None。
     """
     if not sql or not sql.strip():
         return None
@@ -172,13 +182,19 @@ DATE_VALUE = re.compile(r"^\d{4}[-/]\d{1,2}")
 
 
 def extract_filter(sql: str, question: str = "") -> str:
-    """Find a status-like filter the model applied, as an adoption suggestion.
+    """找出模型自己加的过滤条件，作为「可固化为口径」的建议。
 
-    This is deliberately never applied automatically: "已送达" in the question and
-    ``delivered`` in the SQL cannot be matched reliably, so a silent pin would be
-    guessing. The caller offers it to the user as one click instead.
+    这里故意不自动固化：问题里的「已送达」与 SQL 里的 delivered 无法
+    可靠对应，静默钉住一个错误范围比不钉住更糟。调用方把它作为提示，
+    由用户点一下确认。
 
-    Date predicates are always question-specific and never returned.
+    日期条件属于具体问题，永远不作为建议返回。
+
+    参数：
+        sql: 已执行的查询。
+        question: 保留参数，便于将来做同义判断。
+    返回：
+        形如 "order_status = 'delivered'" 的过滤条件；没有则返回空字符串。
     """
     if not sql or not sql.strip():
         return ""

@@ -17,7 +17,7 @@ def _sales_factors(previous: dict | None, current: dict | None) -> dict[str, str
     )
     if factors is None:
         return None
-    # Assign the rounding remainder to order value so the displayed contributions add to the cent.
+    # 把四舍五入的尾差归到订单金额上，让展示出来的各项贡献加起来正好等于总额。
     volume_cents = factors["order_count"].quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     value_cents = current["sales_cents"] - previous["sales_cents"] - volume_cents
     return {"order_count": format_money(volume_cents), "order_value": format_money(value_cents)}

@@ -1,10 +1,7 @@
-"""Restricted pandas execution for open-ended statistics.
+"""受限的 pandas 代码执行，用于开放式统计。
 
-This is a *controlled* execution path, not a security boundary. AST filtering
-plus a subprocess deadline stops accidents and casual abuse (importing ``os``,
-reading ``.env``, infinite loops); it is not a jail against a determined
-adversary. The plan and the README must say so plainly, and the analyst always
-prefers the deterministic functions when they can answer the question.
+只在确定性统计覆盖不到的口径上使用；它不是安全边界，
+而是「可控执行」：语法白名单 + 子进程 + 超时。
 """
 
 import ast
@@ -34,7 +31,7 @@ BANNED_ATTRIBUTES = {
 
 
 class SandboxError(RuntimeError):
-    """The code was rejected, crashed or ran too long."""
+    """代码被拒绝、运行崩溃或超时。"""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -44,7 +41,7 @@ class SandboxError(RuntimeError):
 
 @dataclass(frozen=True)
 class SandboxOutput:
-    kind: str                       # frame | series | scalar | none
+    kind: str                       # 结果形态：frame（表格）｜series（序列）｜scalar（单个值）｜none（空）
     columns: tuple[str, ...] = ()
     rows: tuple[tuple, ...] = ()
     scalar: Any = None
@@ -109,7 +106,15 @@ sys.stdout.write(json.dumps(out, ensure_ascii=False, default=str))
 
 
 def check_code(code: str) -> str:
-    """Static pre-flight. Raises :class:`SandboxError` on anything suspicious."""
+    """执行前的静态检查：发现可疑写法就抛 SandboxError。
+
+    参数：
+        code: 待执行的 Python 代码。
+    返回：
+        None；通过检查时正常返回。
+    异常：
+        SandboxError。
+    """
     if not isinstance(code, str) or not code.strip():
         raise SandboxError("empty", "分析代码为空。")
     if len(code) > MAX_CODE:
@@ -160,7 +165,17 @@ def run_restricted_pandas(
     *,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> SandboxOutput:
-    """Execute validated code in a child process and return its ``result``."""
+    """在子进程里执行已校验的代码，并取回它的 result。
+
+    参数：
+        code: 代码文本。
+        columns: 可用的列名。
+        rows: 数据行。
+    返回：
+        子进程输出（JSON）。
+    异常：
+        SandboxError。
+    """
     check_code(code)
     payload = {
         "code": code,
@@ -224,10 +239,12 @@ def prompt_for_code(question: str, columns, sample_rows, *, previous_error: str 
 
 
 def result_to_rows(output: SandboxOutput) -> tuple[tuple[str, ...], tuple[tuple, ...], str]:
-    """Normalise sandbox output into ``(columns, rows, summary)``.
+    """把沙箱输出规范成 (columns, rows, summary)。
 
-    The summary is generated here, not by the model, so every number in it is a
-    computed value that verification can trace.
+    参数：
+        output: 沙箱返回的字典。
+    返回：
+        (列名, 行, 摘要文本)。
     """
     from bi_agent.tools.analytics import fmt
 
@@ -240,7 +257,13 @@ def result_to_rows(output: SandboxOutput) -> tuple[tuple[str, ...], tuple[tuple,
 
 
 def read_output(data: Any) -> SandboxOutput:
-    """Helper for tests that want to reuse the runner's JSON contract."""
+    """读取沙箱输出，供测试复用同一套 JSON 约定。
+
+    参数：
+        data: 原始输出。
+    返回：
+        解析后的字典。
+    """
     return SandboxOutput(
         kind=data.get("kind", "none"),
         columns=tuple(data.get("columns") or ()),

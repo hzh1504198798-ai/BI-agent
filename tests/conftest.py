@@ -57,7 +57,10 @@ def csv_dir(tmp_path):
 
 @pytest.fixture
 def workspace_config(tmp_path):
-    """Offline configuration: local embeddings, isolated workspace directory."""
+    """离线配置：使用本地嵌入后端，并把工作区目录隔离到临时目录。
+
+    所有需要模型或网络的测试都不应该依赖外部服务。
+    """
     return Config(
         db_path=tmp_path / "unused.db",
         trace_path=tmp_path / "trace.jsonl",
@@ -71,7 +74,10 @@ def workspace_config(tmp_path):
 
 @pytest.fixture
 def hr_workspace(workspace_config):
-    """Second-industry workspace: employees, departments, two expense sheets, policy."""
+    """第二个行业的样例工作区：员工、部门、两份费用表与一份制度文档。
+
+    用来验证平台不是只为电商数据写的。
+    """
     files = [
         (f"hr/{path.name}", path.read_bytes())
         for path in sorted(HR_DIR.iterdir())

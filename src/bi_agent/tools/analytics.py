@@ -1,8 +1,7 @@
-"""Deterministic analytics and Plotly charting for arbitrary result sets.
+"""确定性统计与图表生成，适用于任意查询结果。
 
-The analyst prefers these functions over generated code: they are pure, fast and
-provable. Every headline number the summary mentions is produced by the same
-formatter, so the verification step can match them back exactly.
+这一层不调用模型：给定同样的结果集，必然得到同样的结论与图，
+因此可以被单元测试锁定，也能用来校验模型给出的数字。
 """
 
 import json
@@ -35,9 +34,13 @@ MEASURE_HINTS = ("amount", "total", "sum", "sales", "revenue", "cost", "budget",
 
 @dataclass(frozen=True)
 class AnalysisBundle:
-    """Everything the analyst produces before charting."""
+    """分析结果包：画图之前，分析专员产出的全部内容。
 
-    kind: str                                  # trend | attribution | contribution | table
+    kind 决定前端如何展示，summary 是给人读的结论，
+    rows/metrics 是一张可下载的明细与几个关键数字。
+    """
+
+    kind: str                                  # 结果形态：trend（趋势）｜attribution（归因）｜contribution（贡献）｜table（表格）
     summary: str
     columns: tuple[str, ...] = ()
     rows: tuple[tuple, ...] = ()
@@ -50,18 +53,24 @@ class AnalysisBundle:
     measure: str = ""
 
 
-# ---------------------------------------------------------------- formatting
+# ------------------------------------------------------------ 数字与格式化
 
 
 def fmt(value) -> str:
-    """Stable, human-readable numbers. ``None`` means 'not computable'."""
+    """把数字格式化成稳定、好读的形式；传 None 表示「无法计算」。
+
+    参数：
+        value: 数字或 None。
+    返回：
+        带千分位、最多两位小数的字符串；None 返回「—」。
+    """
     if value is None:
         return "不可计算"
     try:
         number = float(value)
     except (TypeError, ValueError):
         return str(value)
-    if number != number:  # NaN
+    if number != number:  # 空值（NaN）统一显示为「—」，避免把 NaN 印到结论里
         return "不可计算"
     rounded = round(number, 6)
     if rounded.is_integer():
@@ -76,7 +85,14 @@ def fmt_percent(value: float | None) -> str:
 
 
 def to_frame(columns, rows) -> pd.DataFrame:
-    """Build a frame from a query result without pandas type guessing."""
+    """用查询结果构造数据表，避免 pandas 自己猜类型。
+
+    参数：
+        columns: 列名。
+        rows: 行数据（元组序列）。
+    返回：
+        DataFrame；空结果时返回带列名的空表。
+    """
     frame = pd.DataFrame(list(rows), columns=list(columns))
     for column in frame.columns:
         if frame[column].dtype == object:
@@ -128,16 +144,30 @@ def dimension_column(frame: pd.DataFrame, value_col: str | None, max_unique: int
     return best
 
 
-# ------------------------------------------------------------------ maths
+# ------------------------------------------------------------ 数学计算
 
 
 def compute_change(previous, current) -> dict:
-    """Percentage change with an honest zero-denominator answer."""
+    """计算百分比变化，并对「分母为零」给出诚实的结果。
+
+    参数：
+        previous: 上一期数值。
+        current: 本期数值。
+    返回：
+        含 delta 与 percent 的字典；分母为 0 时 percent 为 None。
+    """
     return compare_periods(previous, current)
 
 
 def compare_contributions(previous: dict[str, float], current: dict[str, float]) -> list[dict]:
-    """Two-period group alignment: missing groups count as zero."""
+    """按分组对齐两期数据：某一期缺失的分组按 0 计算。
+
+    参数：
+        previous: 上一期 {分组: 数值}。
+        current: 本期 {分组: 数值}。
+    返回：
+        按变动额升序排列的行列表，含 label/previous/current/delta/share。
+    """
     labels = set(previous) | set(current)
     rows = []
     total_delta = sum(current.values()) - sum(previous.values())
@@ -183,15 +213,20 @@ def build_trend(frame: pd.DataFrame, time_col: str, value_col: str) -> list[dict
     return points
 
 
-# ------------------------------------------------------------- verification
+# ------------------------------------------------------------ 数字校验
 
 
 def verify_numbers(summary: str, allowed_values) -> dict:
-    """Every number in the prose must trace back to a computed value.
+    """结论里出现的每个数字，都必须能追溯到某个算出来的值。
 
-    Comparison is numeric (rounded to display precision), so ``260`` and
-    ``260.00`` match while a fabricated value never does. Dates are removed
-    first so ``2024-01`` is not mistaken for a metric.
+    这是防止模型编数字的最后一道检查：文本里出现、但结果集里
+    找不到对应值的数字，会被列进 unmatched。
+
+    参数：
+        summary: 结论文本。
+        allowed_values: 允许出现的数值集合。
+    返回：
+        含 checked/unmatched/ok 的校验结果。
     """
     allowed: list[float] = []
     for value in allowed_values:
@@ -215,7 +250,7 @@ def verify_numbers(summary: str, allowed_values) -> dict:
     return {"checked": len(tokens), "unmatched": unmatched, "ok": not unmatched}
 
 
-# ------------------------------------------------------------------ analyse
+# ------------------------------------------------------------ 分析入口
 
 
 MEASURE_LABELS = {
@@ -229,7 +264,13 @@ MEASURE_LABELS = {
 
 
 def measure_label(value_col: str) -> str:
-    """Turn a model-chosen SQL alias into something a Chinese report can show."""
+    """把模型起的 SQL 别名翻译成中文报表里能看的指标名。
+
+    参数：
+        value_col: 结果列名，例如 sales、total_amount。
+    返回：
+        中文指标名；无法识别时返回「数值」。
+    """
     key = str(value_col).casefold().strip()
     if key in MEASURE_LABELS:
         return MEASURE_LABELS[key]
@@ -252,7 +293,13 @@ DIMENSION_LABELS = {
 
 
 def dimension_label(name: str) -> str:
-    """Name a grouping column without leaking the raw English alias to a chart."""
+    """给分组列起一个中文名，避免把英文别名直接画到图上。
+
+    参数：
+        name: 分组列名，例如 category。
+    返回：
+        中文维度名；无法识别时返回「分组」。
+    """
     key = str(name).casefold().strip()
     if key in DIMENSION_LABELS:
         return DIMENSION_LABELS[key]
@@ -263,7 +310,11 @@ def dimension_label(name: str) -> str:
 
 @lru_cache(maxsize=1)
 def value_labels() -> dict[str, str]:
-    """Display names for known category values (Portuguese and English keys)."""
+    """已知品类取值的显示名映射（葡文与英文键都支持）。
+
+    返回：
+        取值到中文名的字典；文件缺失或损坏时返回空字典。
+    """
     path = Path(__file__).parent.parent / "knowledge" / "category_zh.json"
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -272,7 +323,13 @@ def value_labels() -> dict[str, str]:
 
 
 def translate_label(value) -> str:
-    """Map a known value to its Chinese name; unknown values pass through."""
+    """把已知取值翻译成中文；未知取值原样返回。
+
+    参数：
+        value: 单元格取值。
+    返回：
+        中文名或原值。
+    """
     text = str(value)
     return value_labels().get(text.casefold(), text)
 
@@ -286,7 +343,17 @@ def _period_label(question: str) -> str:
 
 
 def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
-    """Choose the deterministic view that fits the result's shape."""
+    """按结果集的形状，选择最合适的确定性分析视角。
+
+    判断顺序：没有数值列 → 表格；有时间列且存在分组 → 归因；
+    有时间列 → 趋势；有低基数分组 → 贡献；其余 → 表格。
+
+    参数：
+        frame: 查询结果。
+        question: 用户原话，用来决定「同比 / 环比」等措辞。
+    返回：
+        AnalysisBundle。
+    """
     if frame.empty:
         return AnalysisBundle("table", "查询没有返回数据。", verification={"ok": True, "checked": 0, "unmatched": []})
 
@@ -303,8 +370,8 @@ def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
         )
 
     if time_col is not None and len(frame) >= 2:
-        # Exclude the time column from the dimension search: "fewest distinct
-        # values" would otherwise pick the month itself and hide the breakdown.
+        # 选分组维度时要排除时间列：否则「唯一值最少」这条规则会选中月份本身，
+        # 把真正的分组维度挤掉。
         dimension = dimension_column(frame.drop(columns=[time_col]), value_col, max_unique=200)
         periods = frame[time_col].dropna().astype(str).nunique()
         if dimension is not None and periods >= 2 and len(frame) > periods:
@@ -381,7 +448,20 @@ def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: 
 def _attribution_bundle(
     frame: pd.DataFrame, dimension: str, time_col: str, value_col: str, question: str
 ) -> AnalysisBundle:
-    """Answer "why did it move": compare the first and last period per group."""
+    """回答「为什么变化」：逐分组比较首末两期。
+
+    同一份数据既给出整体趋势，也给出是谁在拉动、谁在拖累，
+    因此趋势与拆分不会互相矛盾。
+
+    参数：
+        frame: 含分组、时间、数值三列的查询结果。
+        dimension: 分组列名。
+        time_col: 时间列名。
+        value_col: 数值列名。
+        question: 用户原话。
+    返回：
+        kind 为 attribution 的 AnalysisBundle。
+    """
     wide = (
         frame.pivot_table(
             index=time_col, columns=dimension, values=value_col, aggfunc="sum", fill_value=0.0
@@ -414,7 +494,7 @@ def _attribution_bundle(
     driver = next((row for row in reversed(contributions) if row["delta"] > 0), None)
 
     lines = [
-        # One query, so the trend and the breakdown always reconcile.
+        # 趋势与拆分来自同一次查询，因此总数必然对得上。
         f"覆盖 {first_month} 至 {last_month} 共 {len(months)} 个周期，{prefix}累计 {fmt(cumulative)}。",
         f"最高为 {months[peak]}（{fmt(monthly[peak])}），最低为 {months[trough]}（{fmt(monthly[trough])}）。",
         f"{first_month} 到 {last_month} 变化 {fmt(total_change)}（{fmt_percent(percent)}）。",
@@ -513,8 +593,8 @@ def _table_bundle(frame: pd.DataFrame, value_col: str, question: str = "") -> An
         (column for column in frame.columns if not pd.api.types.is_numeric_dtype(frame[column])), None
     )
     if len(values) == 1:
-        # A single scalar is the whole answer: name the row when there is one, and
-        # never print the SQL alias, which reads like internal state.
+        # 只有一个数字时，它就是完整答案：有行标签就带上标签，
+        # 但永远不要把 SQL 别名打印给用户——那读起来像内部字段名。
         prefix = ""
         if label_col is not None and len(frame) == 1:
             prefix = f"「{frame.iloc[0][label_col]}」"
@@ -553,7 +633,7 @@ def _table_bundle(frame: pd.DataFrame, value_col: str, question: str = "") -> An
     )
 
 
-# ------------------------------------------------------------------- charts
+# ------------------------------------------------------------ 图表生成
 
 
 def _style(figure: go.Figure, height: int = 300) -> go.Figure:
@@ -572,7 +652,15 @@ def _style(figure: go.Figure, height: int = 300) -> go.Figure:
 
 
 def generate_plotly_chart(chart_kind: str, labels, values, *, title: str = "") -> dict | None:
-    """Build a themed Plotly figure spec; ``None`` when there is nothing to draw."""
+    """生成带统一主题的 Plotly 图表配置；没有可画内容时返回 None。
+
+    参数：
+        chart_kind: line（折线）｜bar（柱状）｜delta（贡献，正负分色）。
+        labels: 横轴标签。
+        values: 数值。
+    返回：
+        可直接交给前端渲染的图表字典。
+    """
     labels = [str(label) for label in labels]
     values = [float(value) for value in values]
     if not labels or not values:

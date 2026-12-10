@@ -47,8 +47,8 @@ class DeepSeekModel:
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=self.max_output_tokens,
-                # Temperature 0: the same question produced three different totals
-                # across runs, which makes evaluation and demos irreproducible.
+                # 温度固定为 0：之前同一个问题在不同轮次跑出过三个不同的总数，
+                # 评测和演示都无法复现。
                 temperature=0,
                 response_format={"type": "json_object"},
                 extra_body={"thinking": {"type": "disabled"}},

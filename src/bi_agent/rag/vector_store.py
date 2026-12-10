@@ -1,8 +1,6 @@
-"""Chroma-backed dual-collection index, isolated per workspace.
+"""基于 Chroma 的双集合索引，按工作区隔离。
 
-Two collections per workspace: ``schema`` (profiled metadata) and ``doc``
-(business documents). Vectors are always supplied explicitly, so Chroma never
-downloads its default ONNX model - the provider choice stays in our hands.
+表结构索引与文档索引分开存放，检索时可以分别控制取回数量。
 """
 
 import gc
@@ -18,7 +16,7 @@ DOC_COLLECTION = "doc"
 
 
 class RagUnavailable(RuntimeError):
-    """Chroma or its storage could not be used."""
+    """Chroma 或其存储不可用。"""
 
 
 def chroma_dir(workspace_dir: Path, workspace_id: str) -> Path:
@@ -31,7 +29,7 @@ def _client(path: Path):
 
         Path(path).mkdir(parents=True, exist_ok=True)
         return chromadb.PersistentClient(path=str(path))
-    except Exception as exc:  # chromadb raises several unrelated types
+    except Exception as exc:  # chromadb 会抛出好几种互不相关的异常类型
         raise RagUnavailable(f"向量库不可用：{exc}") from exc
 
 
@@ -67,7 +65,17 @@ def index_workspace(
     passages: list[DocPassage],
     embedder: EmbeddingProvider,
 ) -> dict:
-    """Rebuild both collections for one workspace. Idempotent."""
+    """为一个工作区重建两个集合；重复执行结果一致。
+
+    参数：
+        workspace_dir: 工作区根目录。
+        workspace_id: 工作区编号。
+        profiles: 表结构剖析。
+        passages: 文档段落。
+        embedder: 向量化后端。
+    返回：
+        各集合的切片数量。
+    """
     client = _client(chroma_dir(workspace_dir, workspace_id))
     schema_collection = _rebuild(client, SCHEMA_COLLECTION)
     doc_collection = _rebuild(client, DOC_COLLECTION)
@@ -118,10 +126,10 @@ def index_counts(workspace_dir: Path, workspace_id: str) -> dict:
 
 
 def release_clients() -> None:
-    """Drop cached Chroma clients so their files can be deleted on Windows.
+    """释放缓存的 Chroma 客户端，否则 Windows 上文件删不掉。
 
-    Chroma keeps memory-mapped segment files open; clearing the shared cache and
-    forcing a collection cycle is what actually releases the Windows file locks.
+    返回：
+        None。
     """
     try:
         from chromadb.api.shared_system_client import SharedSystemClient
@@ -151,7 +159,16 @@ def query(
     top_k_schema: int = 5,
     top_k_doc: int = 4,
 ) -> dict:
-    """Cosine-style retrieval from both collections."""
+    """从两个集合里做相似度检索。
+
+    参数：
+        workspace_dir: 工作区根目录。
+        workspace_id: 工作区编号。
+        embedder: 向量化后端。
+        text: 查询文本。
+    返回：
+        检索结果字典。
+    """
     client = _client(chroma_dir(workspace_dir, workspace_id))
     vector = normalise(embedder.embed([text])[0])
     output = {"schema": [], "doc": []}

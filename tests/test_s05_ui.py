@@ -1,4 +1,4 @@
-"""S5 acceptance: the universal workbench page and the trace summary panel."""
+"""S5 验收：通用工作台页面与执行流面板。"""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ POLICY = "普通商品支持 7 天无理由退货。\n".encode("utf-8")
 
 
 class RoutedStub:
-    """Stands in for DeepSeek and answers each specialist by role."""
+    """替代真实模型的桩，按角色返回预设内容。"""
 
     def __init__(self, config):
         pass
@@ -45,7 +45,7 @@ def _prepare(monkeypatch, tmp_path):
     monkeypatch.setenv("BI_DB_PATH", str(tmp_path / "unused.db"))
     monkeypatch.setenv("EMBEDDING_BACKEND", "local")
     monkeypatch.setattr("bi_agent.models.DeepSeekModel", RoutedStub)
-    # universal_ui binds the class at import time, so patch its reference too.
+    # universal_ui 在导入时就绑定了类，所以两处引用都要替换。
     monkeypatch.setattr("bi_agent.universal_ui.DeepSeekModel", RoutedStub)
 
 
@@ -103,7 +103,7 @@ def test_document_question_returns_citations_without_sql(monkeypatch, tmp_path):
 
     assert not app.exception
     assert any("7 天" in item.value for item in app.markdown)
-    assert not app.code  # no SQL was executed
+    assert not app.code  # 没有执行任何 SQL
 
 
 def test_workspace_can_be_deleted(monkeypatch, tmp_path):
@@ -120,7 +120,7 @@ def test_workspace_can_be_deleted(monkeypatch, tmp_path):
 
 
 def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
-    """Selecting multiple files in one go must build one table per file."""
+    """一次选中多个文件，应当为每个文件建一张表。"""
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
@@ -140,7 +140,7 @@ def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
 
 
 def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
-    """Selecting a directory keeps relative paths and ingests every supported file."""
+    """选择文件夹时保留相对路径，并导入所有受支持的文件。"""
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
     app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
@@ -175,7 +175,7 @@ def test_workspace_uses_the_typed_name_and_can_be_renamed(monkeypatch, tmp_path)
     assert not app.exception
     headings = " ".join(item.value for item in app.markdown)
     assert "华东销售数据" in headings
-    # The internal id stays path-safe, so it is shown separately.
+    # 内部编号保持路径安全，因此单独展示。
     workspace_id = app.radio(key="universal_active").value
     assert workspace_id != "华东销售数据"
 

@@ -89,17 +89,17 @@ class AgentResponse:
 
 
 # --------------------------------------------------------------------------
-# Universal workspace contracts (ingestion, retrieval, multi-agent states)
+# 通用工作区的数据结构约定（数据接入、检索、多智能体状态）
 # --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class ColumnProfile:
-    """One column of an ingested table, described well enough to plan SQL."""
+    """一张表里的一列，信息量足够用来规划 SQL。"""
 
     name: str
-    declared_type: str              # INTEGER | REAL | TEXT
-    logical_type: str               # integer | number | date | identifier | text
+    declared_type: str              # 数据库里声明的类型：INTEGER｜REAL｜TEXT
+    logical_type: str               # 逻辑类型：integer（整数）｜number（数值）｜date（日期）｜identifier（标识）｜text（文本）
     null_rate: float
     distinct_count: int
     samples: tuple[str, ...] = ()
@@ -109,7 +109,7 @@ class ColumnProfile:
 
 @dataclass(frozen=True)
 class TableProfile:
-    """A profiled table inside one workspace database."""
+    """工作区库里的一张已剖绘的表。"""
 
     table_name: str
     source: str
@@ -121,7 +121,7 @@ class TableProfile:
 
 @dataclass(frozen=True)
 class JoinHint:
-    """A candidate association inferred from a shared identifier column."""
+    """从同名列推断出的候选关联。"""
 
     left_table: str
     left_column: str
@@ -132,7 +132,7 @@ class JoinHint:
 
 @dataclass(frozen=True)
 class DocPassage:
-    """A retrievable slice of a business document."""
+    """业务文档中可被检索的一段。"""
 
     doc_id: str
     source: str
@@ -159,11 +159,7 @@ class RagDocHit:
 
 @dataclass(frozen=True)
 class RagContext:
-    """Retrieved ground truth handed to the agents.
-
-    ``tables`` and ``docs`` carry only references and short text so the value
-    stays serialisable and small; bulk rows never travel inside the graph state.
-    """
+    """交给各智能体的检索结果（事实依据）。"""
 
     tables: tuple[RagTableHit, ...] = ()
     docs: tuple[RagDocHit, ...] = ()
@@ -175,7 +171,7 @@ class RagContext:
         return [hit.table_name for hit in self.tables]
 
     def render(self, *, max_chars: int = 3000) -> str:
-        """Compact prompt-ready text. Deterministic and truncated by budget."""
+        """压成可写进提示词的文本；同一输入必然得到同一输出，并按预算截断。"""
         blocks: list[str] = []
         if self.tables:
             lines = ["匹配到的数据表："]
@@ -222,7 +218,7 @@ def _render_table(hit: RagTableHit, *, max_columns: int = 24) -> list[str]:
 
 @dataclass(frozen=True)
 class QueryResult:
-    """Tabular result of one read-only query. Rows stay tuples, not DataFrames."""
+    """一次只读查询的表格结果；行保持元组形式，不转成 DataFrame。"""
 
     columns: tuple[str, ...]
     rows: tuple[tuple, ...]
@@ -238,25 +234,21 @@ class QueryResult:
 
 @dataclass(frozen=True)
 class AnalysisResult:
-    """Outcome of the analyst subgraph, including number verification."""
+    """分析子图的产出，含数字校验结果。"""
 
-    kind: str                                   # trend | attribution | contribution | custom | table
+    kind: str                                   # 结论形态：trend（趋势）｜attribution（归因）｜contribution（贡献）｜custom（自定义）｜table（表格）
     summary: str
     columns: tuple[str, ...] = ()
     rows: tuple[tuple, ...] = ()
     metrics: dict[str, str] = field(default_factory=dict)
     verification: dict[str, bool] = field(default_factory=dict)
     chart_spec: dict | None = None
-    route: str = "deterministic"                # deterministic | sandbox
+    route: str = "deterministic"                # 计算路径：deterministic（确定性统计）｜sandbox（受限代码执行）
     measure: str = ""
 
 
 class GlobalState(TypedDict, total=False):
-    """Shared contract across agents.
-
-    Only references, decisions and small summaries live here. Retrieved rows are
-    capped tuples so the state stays serialisable and cheap to copy.
-    """
+    """各智能体共享的状态契约。"""
 
     trace_id: str
     workspace_id: str

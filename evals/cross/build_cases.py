@@ -1,8 +1,7 @@
-"""Build the cross-dataset case file.
+"""生成跨数据集评测用例文件。
 
-Expected values are computed here from the raw sample files with pandas, i.e.
-independently from the SQLite path the assistant uses. The reference SQL is only
-used by the offline replay backend; the live backend generates its own SQL.
+期望值由 pandas 直接从原始样例文件算出，与被测系统走的 SQLite 路径相互独立。
+参照 SQL 只供离线回放后端使用；在线后端自己生成 SQL。
 """
 
 import json

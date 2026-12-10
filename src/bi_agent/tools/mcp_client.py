@@ -1,9 +1,7 @@
-"""MCP client: discover and call tools from external servers over stdio.
+"""MCP 客户端：通过 stdio 发现并调用外部服务器提供的工具。
 
-The point is extension without editing this repository: a server is declared in
-`.mcp.json`, its tools are discovered at runtime, and the supervisor may route a
-question to one of them. Every tool is gated by a policy so a write-capable tool
-cannot quietly bypass the read-only guarantee of the SQL path.
+扩展点在这里：新增一个数据源只要写进 .mcp.json，
+主程序不需要改代码。
 """
 
 from __future__ import annotations
@@ -40,7 +38,11 @@ class MCPTool:
     schema: dict = field(default_factory=dict)
 
     def allowed(self) -> bool:
-        """Write-looking names are refused unless the server is marked read-only."""
+        """写类工具默认拒绝，除非服务器被显式标记为只读。
+
+        返回：
+            True 表示允许调用。
+        """
         if self.read_only:
             return True
         return not WRITE_NAME_HINTS.search(self.name)
@@ -51,7 +53,13 @@ def project_root() -> Path:
 
 
 def load_config(path: Path | None = None) -> list[MCPServerConfig]:
-    """Read `.mcp.json`; a missing or broken file simply disables MCP."""
+    """读取 .mcp.json；文件缺失或格式损坏时直接关闭 MCP 能力。
+
+    参数：
+        path: 配置文件路径，默认项目根目录下的 .mcp.json。
+    返回：
+        服务器配置列表；无法读取时返回空列表。
+    """
     config_path = Path(path) if path else project_root() / ".mcp.json"
     try:
         payload = json.loads(config_path.read_text(encoding="utf-8"))
@@ -79,7 +87,13 @@ def load_config(path: Path | None = None) -> list[MCPServerConfig]:
 
 
 def _text_of(result) -> str:
-    """Flatten an MCP CallToolResult into plain text."""
+    """把 MCP 的工具返回结果压平成纯文本。
+
+    参数：
+        result: CallToolResult。
+    返回：
+        文本内容。
+    """
     pieces: list[str] = []
     for item in getattr(result, "content", None) or ():
         text = getattr(item, "text", None)
@@ -134,7 +148,13 @@ async def _call_tool(config: MCPServerConfig, tool: str, arguments: dict) -> str
 
 
 def discover(configs: list[MCPServerConfig] | None = None) -> list[MCPTool]:
-    """List every tool from every configured server. Unreachable servers are skipped."""
+    """列出所有已配置服务器提供的工具，连不上的服务器直接跳过。
+
+    参数：
+        configs: 服务器配置列表。
+    返回：
+        MCPTool 列表。
+    """
     tools: list[MCPTool] = []
     for config in configs if configs is not None else load_config():
         try:
@@ -145,7 +165,15 @@ def discover(configs: list[MCPServerConfig] | None = None) -> list[MCPTool]:
 
 
 def call_tool(tool: MCPTool, arguments: dict, *, timeout: float = 20.0) -> str:
-    """Call one tool, enforcing the read-only policy before spawning anything."""
+    """调用一个工具；生成子进程之前先按只读策略判定。
+
+    参数：
+        tool: 要调用的工具。
+        arguments: 参数。
+        timeout: 超时秒数。
+    返回：
+        工具输出的文本；被策略拒绝时返回拒绝说明。
+    """
     if not tool.allowed():
         return f"拒绝调用：{tool.name} 看起来会修改数据，当前服务只允许只读操作。"
     configs = {config.name: config for config in load_config()}
@@ -174,7 +202,14 @@ TOOL_HINTS: dict[str, tuple[str, ...]] = {
 
 
 def guess_tool(question: str, tools: list[MCPTool]) -> str:
-    """Deterministic fallback when the planner names an intent but not a tool."""
+    """模型只给了意图、没给工具名时的兜底选择。
+
+    参数：
+        question: 用户原话。
+        tools: 当前可用工具。
+    返回：
+        工具名；猜不到时返回空字符串。
+    """
     lowered = question.casefold()
     available = {tool.name for tool in tools}
     for name, hints in TOOL_HINTS.items():
@@ -187,7 +222,13 @@ _CACHE: dict[str, tuple[float, list[MCPTool]]] = {}
 
 
 def available_tools(ttl: float = 300.0) -> list[MCPTool]:
-    """Discovery spawns a subprocess per server, so cache it and skip a missing config."""
+    """带缓存的工具发现；每个服务器都要起子进程，不能每次都做。
+
+    参数：
+        ttl: 缓存有效期（秒）。
+    返回：
+        MCPTool 列表。
+    """
     import time
 
     configs = load_config()

@@ -1,4 +1,4 @@
-"""S3 acceptance: deterministic analytics, restricted sandbox and the analyst."""
+"""S3 验收：确定性统计、受限代码执行与分析专员。"""
 
 import pytest
 
@@ -31,7 +31,7 @@ class ScriptedModel:
         return ModelResponse(payload=self.payloads.pop(0))
 
 
-# ------------------------------------------------------------------ maths
+# ------------------------------------------------------------ 数学计算
 
 
 def test_period_change_matches_the_documented_example():
@@ -59,7 +59,7 @@ def test_contributions_fill_missing_groups_with_zero():
     rows = {row["label"]: row for row in compare_contributions(previous, current)}
     assert set(rows) == {"A", "B", "C"}
     assert rows["A"]["delta"] == -20.0
-    assert rows["B"]["delta"] == -50.0  # present before, absent now
+    assert rows["B"]["delta"] == -50.0  # 上期存在、本期消失的分组
     assert rows["C"]["delta"] == 30.0
     assert round(sum(row["share"] for row in rows.values()), 6) == 1.0
 
@@ -75,7 +75,7 @@ def test_trend_keeps_gaps_instead_of_inventing_months():
     assert round(points[1]["percent"], 2) == 60.0
 
 
-# ----------------------------------------------------------------- analyse
+# ------------------------------------------------------------ 分析入口
 
 
 def test_analyse_detects_a_monthly_trend_and_verifies_its_numbers():
@@ -114,7 +114,7 @@ def test_analyse_reports_a_single_scalar_cleanly():
 
 
 def test_attribution_names_the_drivers_and_drags():
-    """A month-by-group result must answer "why", not just repeat the trend."""
+    """按月分组的查询结果必须回答「为什么」，而不只是把趋势再说一遍。"""
     frame = to_frame(
         ("category", "month", "value"),
         (
@@ -128,7 +128,7 @@ def test_attribution_names_the_drivers_and_drags():
     assert "拉动最大" in bundle.summary and "拖累最大" in bundle.summary
     assert "家居" in bundle.summary and "数码" in bundle.summary
     assert bundle.chart_kind == "delta"
-    assert bundle.columns[0] == "品类"  # dimension name is translated
+    assert bundle.columns[0] == "品类"  # 维度名会被翻译成中文
     assert bundle.verification["ok"] is True
 
 
@@ -138,12 +138,12 @@ def test_attribution_keeps_the_monthly_total_consistent_with_the_breakdown():
         (("A", "2024-01", 10.0), ("B", "2024-01", 20.0), ("A", "2024-02", 30.0), ("B", "2024-02", 10.0)),
     )
     bundle = analyse(frame, "为什么变化")
-    assert "累计 70" in bundle.summary  # 30 + 40, one query so totals reconcile
+    assert "累计 70" in bundle.summary  # 30 + 40：同一次查询，所以总数与拆分对得上
     assert "变化 10" in bundle.summary
 
 
 def test_known_category_values_are_shown_in_chinese():
-    """Olist categories arrive in Portuguese/English; reports should read Chinese."""
+    """Olist 的品类名是葡文/英文，报告里应当显示中文。"""
     frame = to_frame(
         ("category", "value"),
         (("health_beauty", 10.0), ("auto", 5.0), ("不是已知品类", 2.0)),
@@ -151,7 +151,7 @@ def test_known_category_values_are_shown_in_chinese():
     bundle = analyse(frame, "各品类销售额")
     assert "美妆个护" in bundle.chart_labels
     assert "汽车用品" in [row[0] for row in bundle.rows]
-    assert "不是已知品类" in bundle.chart_labels  # unknown values pass through
+    assert "不是已知品类" in bundle.chart_labels  # 未知取值原样返回
 
     months = to_frame(
         ("category", "month", "value"),
@@ -180,7 +180,7 @@ def test_verify_numbers_ignores_dates_and_accepts_real_values():
     assert result["ok"] is True
 
 
-# ------------------------------------------------------------------ charts
+# ------------------------------------------------------------ 图表生成
 
 
 def test_plotly_spec_is_serialisable_for_every_kind():
@@ -191,7 +191,7 @@ def test_plotly_spec_is_serialisable_for_every_kind():
     assert generate_plotly_chart("line", [], []) is None
 
 
-# ----------------------------------------------------------------- sandbox
+# ------------------------------------------------------------ 受限执行
 
 
 def test_sandbox_runs_an_allowed_computation():
@@ -247,7 +247,7 @@ def test_sandbox_reports_a_runtime_error():
     assert caught.value.code == "runtime"
 
 
-# ------------------------------------------------------------------ analyst
+# ------------------------------------------------------------ 分析专员
 
 
 def hr_result() -> QueryResult:

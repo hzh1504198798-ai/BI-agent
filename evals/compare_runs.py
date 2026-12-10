@@ -1,4 +1,4 @@
-"""Compare two runs with the same cases, data snapshot and model settings."""
+"""在同一批用例、同一份数据快照与同一模型设置下，比较两次运行的结果。"""
 
 import argparse
 import json
