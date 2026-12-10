@@ -11,7 +11,8 @@ from bi_agent.dashboard_charts import comparison_chart, contribution_chart, fact
 from bi_agent.db import QueryFailure, read_profile
 from bi_agent.metrics import available_metrics, dataset_currency, format_money, metric_catalog, resolve_metric
 from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
-from bi_agent.state import AgentResponse, shift_month
+from bi_agent.state import AgentResponse
+from bi_agent.tools.analytics import comparison_label, dimension_label
 from bi_agent.universal_ui import render_universal_workspace
 from bi_agent.uploaded_data import CsvMapping, csv_columns, load_order_csv
 from bi_agent.workflow import run_agent
@@ -46,13 +47,14 @@ LIVE_SOURCE = "DeepSeek 真实问答"
 
 
 def _comparison_label(details: dict) -> str:
-    return "同比" if shift_month(details["previous_month"], 12) == details["current_month"] else "环比"
+    """同比还是环比；判断逻辑已收敛到 analytics.comparison_label。"""
+    return comparison_label(details["previous_month"], details["current_month"])
 
 
 def _dimension_label(response: AgentResponse, dimension: str) -> str:
-    if dimension == "category":
-        return "品类"
-    return "地区" if getattr(response, "source_type", "olist") == "uploaded_orders" else "州"
+    """维度中文名；地理维度按数据来源选词（国内数据叫地区，Olist 叫州）。"""
+    word = "地区" if getattr(response, "source_type", "olist") == "uploaded_orders" else "州"
+    return dimension_label(dimension, region_word=word)
 
 
 def _result_unit(response: AgentResponse) -> str:

@@ -163,6 +163,27 @@ def test_known_category_values_are_shown_in_chinese():
     assert "美妆个护" in attributed.summary and "汽车用品" in attributed.summary
 
 
+def test_comparison_label_reads_the_months_not_the_wording():
+    """同比/环比由月份差决定，问句里怎么说都不影响判断。"""
+    from bi_agent.tools.analytics import comparison_label
+
+    assert comparison_label("2017-11", "2017-12") == "环比"
+    assert comparison_label("2017-01", "2018-01") == "同比"
+    assert comparison_label("2017-12", "2018-12") == "同比"  # 跨年也不错
+    assert comparison_label("bad", "2018-01") == "环比"      # 格式坏了不崩
+
+
+def test_dimension_label_lets_the_caller_choose_the_region_word():
+    """同一个 state 列，巴西数据叫州，国内数据叫地区。"""
+    from bi_agent.tools.analytics import dimension_label
+
+    assert dimension_label("category") == "品类"
+    assert dimension_label("state") == "州"
+    assert dimension_label("state", region_word="地区") == "地区"
+    assert dimension_label("customer_state", region_word="地区") == "地区"
+    assert dimension_label("channel") == "渠道"
+
+
 def test_analyse_handles_an_empty_result():
     bundle = analyse(to_frame(("a", "b"), ()), "空结果")
     assert bundle.kind == "table"

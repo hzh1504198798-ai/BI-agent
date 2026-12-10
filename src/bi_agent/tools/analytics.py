@@ -15,6 +15,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from bi_agent.analysis import compare_periods
+from bi_agent.state import shift_month
 
 TOTAL = "#5279ec"
 POSITIVE = "#217d63"
@@ -292,20 +293,42 @@ DIMENSION_LABELS = {
 }
 
 
-def dimension_label(name: str) -> str:
+def dimension_label(name: str, *, region_word: str = "州") -> str:
     """给分组列起一个中文名，避免把英文别名直接画到图上。
 
     参数：
         name: 分组列名，例如 category。
+        region_word: 地理维度的用词。巴西数据用「州」，国内上传的数据习惯叫「地区」，
+            由调用方按数据来源决定，默认「州」。
     返回：
         中文维度名；无法识别时返回「分组」。
     """
     key = str(name).casefold().strip()
+    if key in {"state", "customer_state"}:
+        return region_word
     if key in DIMENSION_LABELS:
         return DIMENSION_LABELS[key]
     if not any("\u4e00" <= character <= "\u9fff" for character in key):
         return "分组"
     return str(name)
+
+
+def comparison_label(previous_month: str, current_month: str) -> str:
+    """判断两期对比是同比还是环比。
+
+    判断依据是数据本身而不是提问措辞：把上期月份推后 12 个月，
+    正好等于本期就是同比（去年同月），否则是环比（相邻期）。
+
+    参数：
+        previous_month: 上期月份，格式 YYYY-MM。
+        current_month: 本期月份，格式 YYYY-MM。
+    返回：
+        「同比」或「环比」；月份格式不合法时按「环比」处理。
+    """
+    try:
+        return "同比" if shift_month(previous_month, 12) == current_month else "环比"
+    except (AttributeError, TypeError, ValueError):
+        return "环比"
 
 
 @lru_cache(maxsize=1)
@@ -335,6 +358,17 @@ def translate_label(value) -> str:
 
 
 def _period_label(question: str) -> str:
+    """多期趋势里「变化」这一列的列名。
+
+    注意它与 ``comparison_label`` 的分工：趋势有多个周期、没有唯一的一组
+    「上期/本期」，只能根据问句措辞（用户说了同比还是环比）来定名；
+    两期对比则有明确的月份，应当用 ``comparison_label`` 按数据判断。
+
+    参数：
+        question: 用户原话。
+    返回：
+        「同比」「环比」或中性的「较上一期」。
+    """
     if "同比" in question:
         return "同比"
     if "环比" in question or "较上" in question or "比上" in question:
