@@ -1,3 +1,16 @@
+"""电商 BI 的固定指标目录（历史基线）。
+
+这里的指标口径来自 `knowledge/metrics.json`，是**预先写死**的：销售额、订单量、
+客单价、支付金额各有一条固定定义与固定的可拆解维度，因此问答只能覆盖这几种问法。
+
+它与通用工作台不是同一套机制，两者**刻意不合并**：
+- 本模块：口径固定、维度固定，问题必须落到目录里的指标上；
+- 通用台：`tools/analytics.measure_label` 负责把任意列名翻译成可读指标名，
+  口径由 `memory.py` 在第一次取数后冻结（每个数据集可以不同）。
+
+合并会让"任意数据集"重新依赖一张预设词表，从而失去通用性，所以这里只做职责标注。
+"""
+
 import json
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache

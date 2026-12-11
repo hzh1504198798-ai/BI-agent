@@ -267,6 +267,10 @@ MEASURE_LABELS = {
 def measure_label(value_col: str) -> str:
     """把模型起的 SQL 别名翻译成中文报表里能看的指标名。
 
+    与 `metrics.metric_catalog` 的区别（两者刻意不合并）：那边是电商 BI 的
+    预置指标目录，指标和维度都写死；这里只是"列名 → 可读名"的翻译，配合
+    `memory.py` 冻结的口径工作，因此任何数据集都能用，不依赖预设词表。
+
     参数：
         value_col: 结果列名，例如 sales、total_amount。
     返回：
