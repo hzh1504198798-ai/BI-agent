@@ -1,11 +1,11 @@
-"""A small read-only MCP server used to demonstrate external tool discovery.
+"""一个只读的示例 MCP 服务器，用来演示外部工具的发现与调用。
 
-Run standalone for a protocol smoke test:
+可以单独运行做协议快速验证：
 
     .venv/Scripts/python.exe scripts/mcp_datasource.py
 
-The assistant spawns it over stdio, lists its tools and calls them; nothing here
-can write, and every path is confined to the project root.
+助手会通过 stdio 启动它、列出工具并调用；这里没有任何写操作，
+所有路径都被限制在项目目录内。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 ROOT = Path(__file__).resolve().parent.parent
 DATA_EXTENSIONS = {".csv", ".tsv", ".md", ".txt"}
 
-# Offline reference rates: the demo must work without network access.
+# 离线参考汇率：演示不能依赖网络。
 RATES = {"USD": 7.10, "EUR": 7.75, "BRL": 1.32, "CNY": 1.0}
 
 server = MCPServer(name="bi-datasource")
@@ -32,7 +32,13 @@ def _safe(path: str) -> Path:
 
 
 def _resolve_file(path: str) -> Path | None:
-    """Models pass partial paths like ``shop/orders.csv``; try the obvious roots."""
+    """模型常给部分路径（如 ``shop/orders.csv``），这里依次尝试常见根目录。
+
+    参数：
+        path: 用户或模型给出的路径。
+    返回：
+        找到的文件路径；找不到或越界时返回 None。
+    """
     cleaned = path.strip().replace("\\", "/")
     try:
         for candidate in (cleaned, f"data/{cleaned}", f"data/samples/{cleaned}"):
@@ -40,7 +46,7 @@ def _resolve_file(path: str) -> Path | None:
             if target.is_file():
                 return target
     except ValueError:
-        return None  # outside the project: treat as not found, never raise
+        return None  # 越界路径：当作找不到处理，绝不让它抛异常
     name = Path(cleaned).name
     matches = [
         item for item in (ROOT / "data").rglob(name)
