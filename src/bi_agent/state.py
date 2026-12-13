@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Literal, TypedDict
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -245,32 +245,4 @@ class AnalysisResult:
     chart_spec: dict | None = None
     route: str = "deterministic"                # 计算路径：deterministic（确定性统计）｜sandbox（受限代码执行）
     measure: str = ""
-
-
-class GlobalState(TypedDict, total=False):
-    """各智能体共享的状态契约。"""
-
-    trace_id: str
-    workspace_id: str
-    user_query: str
-    latest_query: str
-    intent: str
-    plan: list[str]
-    next_agent: str
-    rag_context: RagContext
-    sql_query: str
-    sql_params: tuple
-    query_result: QueryResult
-    analysis_result: AnalysisResult
-    chart_spec: dict[str, Any]
-    final_answer: str
-    status: str
-    errors: list[str]
-    steps: list[dict[str, Any]]
-    sql_attempts: int
-    analysis_route: str
-    reference: Any
-    answer_rows: tuple[tuple, ...]
-    answer_columns: tuple[str, ...]
-    evidence_notes: list[str]
 
