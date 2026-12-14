@@ -367,6 +367,49 @@ def test_budget_questions_do_not_enter_the_sales_playbook():
     assert heuristic_plan("销售额怎么提升").intent == "advise"
 
 
+def test_a_model_failure_keeps_its_reason(hr_workspace):
+    """余额不足不能被说成"服务暂时不可用"，否则用户不知道该充值。"""
+    from bi_agent.models import ModelError
+
+    class FailingModel:
+        def complete(self, prompt):
+            if prompt.startswith("You are the supervisor"):
+                return ModelResponse(payload={"intent": "query"})
+            raise ModelError("DeepSeek 账户余额不足，请检查账户。", code="model_balance")
+
+    config, build = hr_workspace
+    response = run_assistant(
+        "公司月薪合计是多少",
+        workspace=build.workspace,
+        model=FailingModel(),
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "error"
+    assert "余额" in response.answer
+    assert "暂时不可用" not in response.answer
+
+
+def test_model_timeout_is_not_reported_as_a_query_timeout(hr_workspace):
+    """模型超时和数据查询超时是两件事，提示语不能混。"""
+    from bi_agent.models import ModelError
+
+    class SlowModel:
+        def complete(self, prompt):
+            if prompt.startswith("You are the supervisor"):
+                return ModelResponse(payload={"intent": "query"})
+            raise ModelError("DeepSeek 请求超时，请稍后重试。", code="model_timeout")
+
+    config, build = hr_workspace
+    response = run_assistant(
+        "公司月薪合计是多少",
+        workspace=build.workspace,
+        model=SlowModel(),
+        workspace_dir=config.workspace_dir,
+    )
+    assert "DeepSeek" in response.answer
+    assert "缩小时间范围" not in response.answer
+
+
 def test_empty_question_is_clarified_without_calling_any_agent(hr_workspace):
     config, build = hr_workspace
     model = RoutedModel(plan={"intent": "query"})

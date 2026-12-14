@@ -245,11 +245,15 @@ def build_sql_subgraph(
         try:
             response = model.complete(prompt)
         except Exception as exc:
+            # 保留模型层给出的细分错误码（余额不足、限流、密钥失效…），
+            # 否则上层只能一律提示「模型服务暂时不可用」，用户不知道该做什么。
+            code = getattr(exc, "code", "") or "model_service"
             record_event(
                 trace_path, state.get("trace_id", ""), "sql_generate",
-                attempt=attempt, status="model_error", elapsed_ms=round((time.monotonic() - started) * 1000),
+                attempt=attempt, status="model_error", error_code=code,
+                elapsed_ms=round((time.monotonic() - started) * 1000),
             )
-            return {"attempt": attempt, "status": "error", "error_code": "model_service", "error_message": str(exc)}
+            return {"attempt": attempt, "status": "error", "error_code": code, "error_message": str(exc)}
         payload = response.payload if isinstance(response.payload, dict) else {}
         sql, params = _parse_sql(payload)
         record_event(

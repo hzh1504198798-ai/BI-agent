@@ -341,11 +341,19 @@ def _question_period(question: str) -> str:
     return f"{match.group(3)}-{int(match.group(4)):02d}"
 
 
+MODEL_ERROR_CODES = {
+    "model_authentication", "model_balance", "model_access", "model_rate_limit",
+    "model_timeout", "model_connection", "model_service", "model_response",
+}
+
+
 def _error_text(sql: SqlAgentResult | None) -> str:
     if sql is None:
         return "分析未能完成，请稍后重试。"
-    if sql.error_code == "model_service":
-        return "模型服务暂时不可用，请稍后重试。"
+    if sql.error_code in MODEL_ERROR_CODES:
+        # 模型层已经把原因写成人话（余额不足 / 被限流 / 密钥失效），直接转达；
+        # 一律回「服务暂时不可用」会让用户不知道该充值还是该换密钥。
+        return sql.error_message[:160] or "模型服务暂时不可用，请稍后重试。"
     if sql.error_code == "timeout":
         return "查询超时，请缩小时间范围或减少分组后重试。"
     if sql.error_code in {"fixable_schema", "fixable_syntax"}:
