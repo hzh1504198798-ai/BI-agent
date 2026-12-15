@@ -12,10 +12,11 @@ from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from bi_agent.agents.sales_trend import MONTHLY_SHAPE, check_monthly_rows
 from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
 from bi_agent.rag.retriever import retrieve_rag_context
-from bi_agent.state import QueryResult, RagContext, RagTableHit
+from bi_agent.state import Evidence, QueryResult, RagContext, RagTableHit
 from bi_agent.telemetry import record_event
 from bi_agent.tools.sql_guard import (
     SqlRows,
@@ -102,6 +103,7 @@ def build_prompt(
     error: str = "",
     detail: bool = False,
     attribution: bool = False,
+    monthly_sales: bool = False,
     metric_hints: dict[str, str] | None = None,
 ) -> str:
     repair = ""
@@ -119,7 +121,9 @@ def build_prompt(
             f"Failure: {json.dumps(error, ensure_ascii=False)}\n"
             "Keep the original intent and return a corrected single SELECT.\n"
         )
-    if attribution:
+    if monthly_sales:
+        shape = MONTHLY_SHAPE
+    elif attribution:
         shape = (
             "- GROUPING OVERRIDE (highest priority, ignore the usual aggregation advice): return exactly "
             "three columns - one categorical dimension, one period bucket, one summed measure, for example "
@@ -163,13 +167,15 @@ def _parse_sql(payload: dict) -> tuple[str, tuple]:
 
 
 def build_sql_subgraph(
-    model: Model,
+    model: Model | None,
     *,
     workspace_dir: Path,
     embedder: EmbeddingProvider | None = None,
     embedder_status: EmbedderStatus | None = None,
     trace_path: Path | None = None,
     max_attempts: int = MAX_ATTEMPTS,
+    monthly_sales: bool = False,
+    prepared: bool = False,
 ):
     """编译取数子图：检索 → 生成 → 校验 → 执行（失败回到生成）。
 
@@ -239,6 +245,7 @@ def build_sql_subgraph(
             error=state.get("error_message", ""),
             detail=bool(state.get("detail")),
             attribution=bool(state.get("attribution")),
+            monthly_sales=monthly_sales,
             metric_hints=dict(state.get("metric_hints") or {}),
         )
         attempt = int(state.get("attempt", 0)) + 1
@@ -325,6 +332,19 @@ def build_sql_subgraph(
                 }
             return {"status": outcome if outcome != "retry" else "error", "error_code": code, "error_message": detail}
 
+        if monthly_sales:
+            error = check_monthly_rows(rows.columns, rows.rows, rows.truncated)
+            if error:
+                status = RETRYABLE if state["attempt"] < max_attempts else "error"
+                record_event(
+                    trace_path, state.get("trace_id", ""), "sql_execute", status=status,
+                    code="monthly_shape", rows=rows.row_count, attempt=state["attempt"],
+                )
+                return {
+                    "status": status, "previous_sql": state["sql"],
+                    "error_code": "monthly_shape", "error_message": error,
+                }
+
         result = QueryResult(
             columns=rows.columns,
             rows=rows.rows,
@@ -356,7 +376,7 @@ def build_sql_subgraph(
     graph.add_node("generate", generate_node)
     graph.add_node("check", check_node)
     graph.add_node("execute", execute_node)
-    graph.add_edge(START, "retrieve")
+    graph.add_edge(START, "check" if prepared else "retrieve")
     graph.add_edge("retrieve", "generate")
     graph.add_edge("generate", "check")
     graph.add_conditional_edges("check", route_check, [END, "generate", "execute"])
@@ -367,7 +387,7 @@ def build_sql_subgraph(
 def run_sql_agent(
     question: str,
     *,
-    model: Model,
+    model: Model | None,
     workspace_id: str,
     workspace_dir: Path,
     db_path: Path,
@@ -378,7 +398,9 @@ def run_sql_agent(
     max_attempts: int = MAX_ATTEMPTS,
     detail: bool = False,
     attribution: bool = False,
+    monthly_sales: bool = False,
     metric_hints: dict[str, str] | None = None,
+    prepared_query: Evidence | None = None,
 ) -> SqlAgentResult:
     """运行一次取数专员，返回结构化的查询结果。
 
@@ -391,12 +413,18 @@ def run_sql_agent(
         max_attempts: 最多尝试次数。
         detail: 是否返回明细行（供后续统计）。
         attribution: 是否按「维度 + 月份」分组，用于解释变化原因。
+        monthly_sales: 是否要求每月一行的销售额和可选的去重订单量。
         metric_hints: 已确认的指标口径，作为硬约束写进提示词。
+        prepared_query: 技能编译的参数化查询，同样经过只读校验与结果检查。
     返回：
         SqlAgentResult，含 SQL、结果、尝试次数与错误信息。
     """
     if not question.strip():
         return SqlAgentResult("clarify", question, error_message="问题为空。")
+    if prepared_query is not None:
+        max_attempts = 1  # 固定口径执行失败时，禁止让模型擅自改写。
+    elif model is None:
+        return SqlAgentResult("clarify", question, error_message="此问题需要生成 SQL，请配置 DEEPSEEK_API_KEY 或核对电商技能的适用范围。")
     graph = build_sql_subgraph(
         model,
         workspace_dir=workspace_dir,
@@ -404,6 +432,8 @@ def run_sql_agent(
         embedder_status=embedder_status,
         trace_path=trace_path,
         max_attempts=max_attempts,
+        monthly_sales=monthly_sales,
+        prepared=prepared_query is not None,
     )
     initial: SqlAgentState = {
         "workspace_id": workspace_id,
@@ -418,7 +448,10 @@ def run_sql_agent(
         "metric_hints": dict(metric_hints or {}),
         "notes": [],
     }
-    final = graph.invoke(initial)
+    if prepared_query is not None:
+        initial.update(sql=prepared_query.sql, params=prepared_query.params, attempt=1)
+    # 主管图的步数上限不能截断本子图的最后一次执行（召回 + 每轮生成、校验、执行）。
+    final = graph.invoke(initial, {"recursion_limit": 2 + 3 * max_attempts})
     return SqlAgentResult(
         status=final.get("status") or "error",
         question=question,

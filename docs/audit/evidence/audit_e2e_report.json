@@ -1,0 +1,206 @@
+{
+  "startup": {
+    "env_model": "deepseek-flash",
+    "env_embedding_model": "qwen3.7-text-embedding",
+    "code_default_embedding_model": "text-embedding-v3",
+    "api_key_configured": true,
+    "dashscope_key_configured": true,
+    "olist_db_exists": true,
+    "existing_workspaces": [
+      {
+        "id": "departments-1e7c90ec",
+        "name": "人事样例",
+        "tables": 4,
+        "rows": 112,
+        "docs": 1,
+        "index_status": "ok"
+      },
+      {
+        "id": "olist-customers--fdf7d5e9",
+        "name": "电商平台",
+        "tables": 8,
+        "rows": 551535,
+        "docs": 0,
+        "index_status": "ok"
+      },
+      {
+        "id": "orders-cc560a3c",
+        "name": "orders-cc560a3c",
+        "tables": 2,
+        "rows": 84,
+        "docs": 1,
+        "index_status": "ok"
+      }
+    ]
+  },
+  "evals": {
+    "olist_workspace_24_check": 24,
+    "olist_acceptance_replay": "30/30",
+    "cross_multi_replay": "36/36",
+    "cross_baseline_replay": "27/36",
+    "cross_ab": {
+      "multi": {
+        "numeric": {
+          "passed": 26,
+          "total": 26,
+          "p50_ms": 62.5,
+          "p95_ms": 78
+        },
+        "language": {
+          "passed": 10,
+          "total": 10,
+          "p50_ms": 32.0,
+          "p95_ms": 46
+        }
+      },
+      "baseline": {
+        "numeric": {
+          "passed": 26,
+          "total": 26,
+          "p50_ms": 0.0,
+          "p95_ms": 16
+        },
+        "language": {
+          "passed": 1,
+          "total": 10,
+          "p50_ms": 0.0,
+          "p95_ms": 16
+        }
+      }
+    }
+  },
+  "multi_agent_e2e": {
+    "tables": {
+      "orders": "t1_orders",
+      "products": "t2_products"
+    },
+    "doc_count": 1,
+    "index_status": "ok",
+    "health_headline": "2 张表 · 84 行 · 没有明显质量问题",
+    "join_status": "ok",
+    "join_chart": "bar",
+    "join_total_in_answer": true,
+    "loop_status": "ok",
+    "loop_steps": [
+      "supervisor_classify",
+      "sql_retrieve",
+      "sql_generate",
+      "sql_check",
+      "sql_generate",
+      "sql_check",
+      "sql_execute",
+      "supervisor_memory",
+      "analyst_compute",
+      "analyst_verify",
+      "supervisor_request"
+    ],
+    "loop_total_in_answer": true,
+    "learned_sales_expr": "SUM(amount)",
+    "attr_status": "ok",
+    "attr_kind": "attribution",
+    "attr_has_trend_rows": true,
+    "doc_status": "ok",
+    "doc_has_3_days": true,
+    "doc_citations": [
+      "D1"
+    ],
+    "ground_status": "clarify",
+    "ground_mentions_refund": true,
+    "metric_skill_mentions_auto": true,
+    "response_steps_field_always_empty": true,
+    "lifecycle": {
+      "renamed": true,
+      "rebuilt_status": "ok",
+      "deleted": true
+    }
+  },
+  "bugs_and_boundaries": {
+    "like_query": "SqlFailure: service",
+    "window_function_row_number": "SqlFailure: service",
+    "mixed_case_table": "SqlSchemaError: 未知列：amount",
+    "open_stats_500_truncation": {
+      "true_median": 505.0,
+      "reported_answer": "自定义分析结果为 10。\n\n提示：未使用向量检索，已按关键词召回。",
+      "rows_truncated_flag": true,
+      "notes": [
+        "未使用向量检索，已按关键词召回。"
+      ]
+    },
+    "dedup_regex_drift": {
+      "roles_called": [
+        "supervisor",
+        "sql",
+        "sandbox"
+      ],
+      "sql_asked_for_aggregation": true,
+      "analyst_route": "sandbox",
+      "chart_generated": false
+    },
+    "health_chinese_order_id": {
+      "actual_columns": [
+        "订单号",
+        "客户",
+        "销售额"
+      ],
+      "suggested_expression": "COUNT(DISTINCT order_id)",
+      "suggested_column": "order_id"
+    },
+    "sources_oversize_message": {
+      "max_file_mb": 200,
+      "actual_error": "huge.csv 超过单文件 20 MB 上限。"
+    },
+    "doc_id_ordering": [
+      "D1",
+      "D10",
+      "D11",
+      "D12",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "D6",
+      "D7",
+      "D8",
+      "D9"
+    ],
+    "dashscope_missing_key_behavior": {
+      "provider": "local",
+      "ok": true,
+      "degraded": false,
+      "configured": "dashscope"
+    },
+    "unknown_mcp_tool_status": {
+      "status": "ok",
+      "answer": "没有找到外部工具「nonexistent_tool」。当前可用：（没有已配置的外部工具）。"
+    },
+    "offline_mcp_heuristic": "clarify",
+    "classify_prompt_check": {
+      "enum_line": "intent must be exactly one of: documents, query, analysis, advise, health, metrics, clarify, reject.",
+      "mcp_in_enum_line": false,
+      "q1_in_prompt_when_6_turns": false,
+      "q4_in_prompt_when_6_turns": true
+    },
+    "boundaries": {
+      "p3_edge_imported_tables": [
+        "GBK编码.csv",
+        "空列与混合类型.csv",
+        "重复行.csv"
+      ],
+      "p3_edge_notices": [
+        "列数不一致.csv 第 3 行列数与表头不一致。",
+        "已跳过 只有表头.csv。只有表头没有数据行。"
+      ],
+      "backend_zip_import_tables": 1,
+      "frontend_uploader_allowed_types": [
+        "csv",
+        "tsv",
+        "xlsx",
+        "txt",
+        "md"
+      ],
+      "zip_allowed_in_frontend": false,
+      "path_traversal_blocked": "文件路径无效：../../etc/passwd",
+      "pdf_upload_rejected": "没有可分析的内容：请上传表格（CSV/TSV/XLSX）或文档（TXT/MD）。"
+    }
+  }
+}

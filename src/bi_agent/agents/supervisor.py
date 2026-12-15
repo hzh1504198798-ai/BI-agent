@@ -9,19 +9,22 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Callable, Literal, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from bi_agent.advice import retrieve_sales_advice
 from bi_agent.agents.analyst_agent import AnalystResult, run_analyst
+from bi_agent.agents.sales_trend import BREAKDOWN, TREND, explain_sales_change, monthly_sales_requested
 from bi_agent.agents.sql_agent import SqlAgentResult, run_sql_agent
 from bi_agent.memory import MetricMemory, detect_terms, extract_measure, load, save
 from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
 from bi_agent.rag.retriever import retrieve_rag_context
-from bi_agent.skills import run_health_skill, run_metric_skill
+from bi_agent.skills import ECOMMERCE_SKILL, run_health_skill, run_metric_skill
+from bi_agent.skills.ecommerce import EcommerceQuery, order_source, plan_ecommerce
+from bi_agent.metrics import resolve_metric
 from bi_agent.state import AnalysisResult, QueryResult, RagContext
 from bi_agent.telemetry import record_event
 from bi_agent.tools.mcp_client import available_tools, call_tool, guess_tool
@@ -78,6 +81,7 @@ class SupervisorPlan(BaseModel):
 
 class SupervisorState(TypedDict, total=False):
     question: str
+    month_followup: bool
     trace_id: str
     workspace_id: str
     workspace_dir: str
@@ -88,6 +92,8 @@ class SupervisorState(TypedDict, total=False):
     intent: str
     detail: bool
     attribution: bool
+    monthly_sales: bool
+    suggest: bool
     metric_hints: dict[str, str]
     metric_notes: dict[str, str]
     mcp_tool: str
@@ -97,6 +103,7 @@ class SupervisorState(TypedDict, total=False):
     analyst_result: AnalystResult
     attribution_result: AnalystResult
     trend_summary: str
+    trend_rows: QueryResult
     doc_answer: str
     citations: list[str]
     rag: RagContext
@@ -122,6 +129,8 @@ class AssistantResponse:
     notes: tuple[str, ...] = ()
     steps: tuple[dict, ...] = ()
     elapsed_ms: int = 0
+    trend_rows: QueryResult | None = None
+    resolved_question: str = ""
 
 
 # ------------------------------------------------------- 第一步：意图分类
@@ -165,6 +174,8 @@ def build_classify_prompt(
         "- query: one fact or one grouped breakdown that a single SELECT answers (counts, sums, averages, rankings).\n"
         "- analysis: comparisons over time, period-over-period change, contribution analysis, or a statistic "
         "that plain aggregation does not cover (standard deviation, percentiles, correlation).\n"
+        "- Preserve the requested time range and granularity. For overall trends, a request for causes "
+        "or next steps does not imply a breakdown by product category.\n"
         "- advise: asks for ideas, actions or recommendations to improve sales or operations. When the question "
         "also names a period or a trend, the data part is analysed first and the recommendation is appended.\n"
         "- Rewrite a follow-up into a standalone question in `question`; otherwise repeat the question.\n"
@@ -205,7 +216,10 @@ def heuristic_plan(question: str) -> SupervisorPlan:
 
 
 def needs_attribution(question: str) -> bool:
-    return bool(ATTRIBUTION_HINTS.search(question))
+    return not monthly_sales_requested(question) and bool(
+        ATTRIBUTION_HINTS.search(question)
+        or ("贡献" in question and (TREND.search(question) or re.search(r"变化|增长|下降|环比|同比", question)))
+    )
 
 
 def needs_data(question: str) -> bool:
@@ -300,11 +314,16 @@ def _facts_line(analysis: AnalysisResult | None) -> str:
     return "关键数字：" + " · ".join(parts)
 
 
-PERIOD = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月|(\d{4})-(\d{1,2})(?!\d)")
-
-
-RANGE_PATTERN = re.compile(
-    r"(\d{4}\s*年\s*\d{1,2}\s*月|\d{4}-\d{1,2})\s*(?:至|到|~|—|--|-)\s*(\d{4}\s*年\s*\d{1,2}\s*月|\d{4}-\d{1,2})"
+_MONTH_NUMBER = r"(?:1[0-2]|0?[1-9])(?!\d)"
+_YEAR_MONTH = rf"(?:\d{{4}}\s*年\s*{_MONTH_NUMBER}\s*月份?|\d{{4}}-{_MONTH_NUMBER})"
+_RANGE_SEPARATOR = r"(?:至|到|~|～|—|–|－|-{1,2})"
+PERIOD = re.compile(
+    rf"(?<!\d)(?P<start>{_YEAR_MONTH})"
+    rf"(?:\s*{_RANGE_SEPARATOR}\s*(?P<end>{_YEAR_MONTH}|{_MONTH_NUMBER}\s*月份?))?"
+)
+_MONTH_FOLLOWUP = re.compile(
+    rf"(?:那|那么)?\s*(?P<start>{_MONTH_NUMBER})\s*"
+    rf"(?:(?:月份?\s*)?{_RANGE_SEPARATOR}\s*(?P<end>{_MONTH_NUMBER})\s*)?月份?\s*(?:的|呢|的呢)?[？?。]?"
 )
 
 
@@ -330,15 +349,55 @@ def _question_period(question: str) -> str:
     返回：
         规范化的时段描述，例如「2017 年 8 月 至 2018 年 1 月」。
     """
-    span = RANGE_PATTERN.search(question)
-    if span:
-        return f"{_normalise_period(span.group(1))} 至 {_normalise_period(span.group(2))}"
     match = PERIOD.search(question)
     if not match:
         return ""
-    if match.group(1):
-        return f"{match.group(1)} 年 {int(match.group(2))} 月"
-    return f"{match.group(3)}-{int(match.group(4)):02d}"
+    start, end = match.group("start", "end")
+    first = _normalise_period(start)
+    if not end:
+        return first
+    if re.fullmatch(rf"{_MONTH_NUMBER}\s*月份?", end):
+        year = start[:4]
+        month = int(end.split("月")[0])
+        last = f"{year}-{month:02d}" if "-" in start else f"{year} 年 {month} 月"
+    else:
+        last = _normalise_period(end)
+    return f"{first} 至 {last}"
+
+
+def _expand_month_followup(question: str, history: list[dict]) -> str | None:
+    """只替换明确的月份简写，保留上一轮的指标、分组和筛选。"""
+    followup = _MONTH_FOLLOWUP.fullmatch(question.strip())
+    if not followup:
+        return question
+    # 缺少可靠年份时，区间追问先澄清，单月追问保留原有的通用多轮路径。
+    unresolved = None if followup["end"] else question
+    if not history or history[-1].get("status", "ok") != "ok":
+        return unresolved
+    turn = history[-1]
+    if turn.get("intent") not in (None, "query", "analysis", "advise"):
+        return unresolved
+    previous = turn.get("resolved_question") or turn.get("question", "")
+    years = set(re.findall(r"(?<!\d)(\d{4})(?=\s*年|-\d)", previous))
+    if len(years) != 1:
+        return unresolved
+    spans = list(PERIOD.finditer(previous))
+    if not spans:
+        spans = list(re.finditer(r"(?<!\d)\d{4}\s*年\s*(?:全年度?)?", previous))
+    if len(spans) != 1:
+        return unresolved
+    span = spans[0]
+    if re.match(r"\s*(?:-\d{1,2}\b|\d{1,2}\s*[日号])", previous[span.end():]):
+        return unresolved
+    year = years.pop()
+    start = int(followup["start"])
+    end = int(followup["end"] or start)
+    if end < start:
+        return None
+    period = f"{year}年{start}月"
+    if end != start:
+        period += f"至{year}年{end}月"
+    return previous[:span.start()] + period + previous[span.end():]
 
 
 MODEL_ERROR_CODES = {
@@ -471,6 +530,8 @@ def build_supervisor_graph(
     embedder: EmbeddingProvider | None = None,
     embedder_status: EmbedderStatus | None = None,
     trace_path: Path | None = None,
+    ecommerce: EcommerceQuery | None = None,
+    defaults: dict[str, MetricMemory] | None = None,
 ):
     """编译主管图：分类 →（文档问答｜取数 → 分析）→ 合成结论。
 
@@ -488,6 +549,16 @@ def build_supervisor_graph(
     def classify_node(state: SupervisorState) -> dict:
         started = time.monotonic()
         original = state["question"]
+        if ecommerce:
+            intent = "analysis" if ecommerce.monthly else "query"
+            record_event(trace_path, state.get("trace_id", ""), "supervisor_classify",
+                         intent=intent, source="ecommerce")
+            return {
+                "intent": intent,
+                "plan": SupervisorPlan(intent=intent, rationale=ECOMMERCE_SKILL.name),
+                "monthly_sales": ecommerce.monthly and ecommerce.metric == "sales",
+                "suggest": bool(ADVICE_HINTS.search(original) or "改进" in original),
+            }
         plan: SupervisorPlan | None = None
         external = available_tools()
         prompt = build_classify_prompt(
@@ -509,7 +580,21 @@ def build_supervisor_graph(
             trace_path, state.get("trace_id", ""), "supervisor_classify",
             intent=plan.intent, source=source, elapsed_ms=round((time.monotonic() - started) * 1000),
         )
-        rewrite = plan.question.strip() or state["question"]
+        rewrite = plan.question.strip() or original
+        # 原问指定了整体趋势时，模型补写的“按品类解释”不能改变取数粒度。
+        explicit_period = PERIOD.search(original)
+        if state.get("month_followup") or (
+            monthly_sales_requested(original) and (
+                (explicit_period and explicit_period["end"]) or not state.get("history")
+            )
+        ):
+            rewrite = original
+        monthly_sales = (
+            plan.intent in {"query", "analysis", "advise"}
+            and not BREAKDOWN.search(original)
+            and not OPEN_HINTS.search(original)
+            and (monthly_sales_requested(original) or monthly_sales_requested(rewrite))
+        )
         db_path = Path(state["db_path"])
         grounded = ""
         if plan.intent in {"query", "analysis", "advise"}:
@@ -526,7 +611,9 @@ def build_supervisor_graph(
             "question": rewrite[:500],
             # 这两项按用户原话判断：模型改写后的问句可能把「为什么」丢掉。
             "detail": bool(OPEN_HINTS.search(original)),
-            "attribution": needs_attribution(original) or needs_attribution(rewrite),
+            "monthly_sales": monthly_sales,
+            "suggest": plan.intent == "advise" or bool(re.search(r"改善|改进|建议|优化|怎么办|如何提升|怎么提升", original)),
+            "attribution": not monthly_sales and (needs_attribution(original) or needs_attribution(rewrite)),
             "mcp_tool": plan.tool.strip(),
             "mcp_arguments": dict(plan.arguments or {}),
             "grounding_error": grounded,
@@ -581,7 +668,10 @@ def build_supervisor_graph(
 
     def sql_node(state: SupervisorState) -> dict:
         sql_question = state["question"]
-        if state.get("intent") == "advise":
+        if ecommerce:
+            record_event(trace_path, state.get("trace_id", ""), "skill_ecommerce", status="ok",
+                         metric=ecommerce.metric, period=ecommerce.period, monthly=ecommerce.monthly)
+        if state.get("intent") == "advise" and not state.get("monthly_sales"):
             # 只把「要数据」的那半句交给取数；后半句「该怎样提升」属于建议环节。
             sql_question = analysis_part(sql_question)
         db_path = Path(state["db_path"])
@@ -593,6 +683,9 @@ def build_supervisor_graph(
                 trace_path, state.get("trace_id", ""), "supervisor_memory",
                 status="hit", terms=sorted(hints),
             )
+        for term in terms:
+            if defaults and term in defaults:
+                hints.setdefault(term, defaults[term].hint)
         result = run_sql_agent(
             sql_question,
             model=model,
@@ -605,8 +698,13 @@ def build_supervisor_graph(
             trace_id=state.get("trace_id", ""),
             detail=bool(state.get("detail")),
             attribution=bool(state.get("attribution")),
+            monthly_sales=bool(state.get("monthly_sales")),
             metric_hints=hints,
+            prepared_query=ecommerce.evidence if ecommerce else None,
         )
+        if ecommerce:
+            # 固定规则不参与通用 SQL 的自动口径学习，避免把分转元表达式写进记忆。
+            return {"sql_result": result}
         notes = list(state.get("notes") or [])
         if result.rag is not None and result.rag.note:
             notes.append(result.rag.note)
@@ -614,8 +712,8 @@ def build_supervisor_graph(
         if result.status == "ok" and result.sql:
             for term in terms:
                 existing = remembered.get(term)
-                if existing is not None and existing.source == "user":
-                    continue  # 人工改过的口径永远不会被自动捕获覆盖
+                if (existing is not None and existing.source == "user") or (defaults and term in defaults):
+                    continue  # 不把临时查询反推的算法写成新的人工或技能口径。
                 expression = extract_measure(result.sql, term)
                 if not expression:
                     continue
@@ -648,6 +746,8 @@ def build_supervisor_graph(
         result: SqlAgentResult = state["sql_result"]
         if result.status != "ok" or result.result is None:
             return {}
+        if ecommerce and (issue := ecommerce.result_issue(result.result)):
+            return {"grounding_error": issue}
         analysis = run_analyst(
             state["question"],
             result=result.result,
@@ -688,6 +788,7 @@ def build_supervisor_graph(
             trace_path=trace_path,
             trace_id=state.get("trace_id", ""),
             attribution=True,
+            metric_hints=state.get("metric_notes"),
         )
         if result.status != "ok" or result.result is None:
             record_event(trace_path, state.get("trace_id", ""), "supervisor_attribute", status=result.status)
@@ -706,7 +807,14 @@ def build_supervisor_graph(
             trace_path, state.get("trace_id", ""), "supervisor_attribute",
             status="ok", groups=len(attributed.analysis.rows),
         )
-        return {"attribution_result": attributed, "trend_summary": analysis.summary}
+        # 主图、明细、下载和 SQL 始终同源。保留首轮结果供核对趋势段落。
+        return {
+            "attribution_result": attributed,
+            "trend_summary": analysis.summary,
+            "trend_rows": state["sql_result"].result,
+            "sql_result": result,
+            "rag": result.rag,
+        }
 
     def synthesize_node(state: SupervisorState) -> dict:
         intent = state.get("intent", "query")
@@ -732,6 +840,37 @@ def build_supervisor_graph(
         elif intent in {"health", "metrics", "mcp"}:
             answer = state.get("doc_answer") or "技能没有返回结果。"
             status = "ok" if intent != "mcp" or state.get("doc_answer") else "clarify"
+        elif state.get("monthly_sales"):
+            if sql_result is None or not sql_result.ok:
+                answer = _error_text(sql_result)
+                status = "error" if sql_result is None or sql_result.status == "error" else "clarify"
+            elif not sql_result.result or sql_result.result.row_count < 2:
+                answer = "当前范围不足两个月的销售数据，无法判断趋势。请扩大日期范围或核对筛选条件。"
+                status = "clarify"
+            elif analysis is None or analysis.kind != "trend":
+                answer = "未能生成按月销售额趋势，请核对月份和金额字段。"
+                status = "error"
+            else:
+                parts = [analysis.summary]
+                if state.get("suggest") or ATTRIBUTION_HINTS.search(state["question"]) or (ecommerce and ecommerce.comparison):
+                    parts.append(explain_sales_change(sql_result.result, suggest=state.get("suggest", False)))
+                parts.append(_metric_line(state.get("metric_notes") or {}))
+                if state.get("month_followup") and (period := _question_period(state["question"])):
+                    parts.insert(0, f"**{period}的销售额（按月）**")
+                answer = "\n\n".join(filter(None, parts))
+                status = "ok"
+        elif ecommerce and analysis is not None:
+            label = resolve_metric(ecommerce.metric)["label"]
+            period = ecommerce.period
+            if not ecommerce.comparison:
+                period = _question_period(state["question"]) or period
+            if ecommerce.monthly:
+                answer = f"**{period}的{label}（按月）**\n\n{analysis.summary}"
+            else:
+                unit = " 单" if ecommerce.metric == "orders" else ""
+                scope = "合计" if ecommerce.metric == "orders" and " 至 " in period else ""
+                answer = f"{period}的{label}{scope}为 **{analysis.metrics['结果']}**{unit}。"
+            status = "ok"
         elif intent == "advise":
             advice_text, status = _advice_answer(state.get("question", ""))
             metric_line = _metric_line(state.get("metric_notes") or {})
@@ -773,6 +912,8 @@ def build_supervisor_graph(
                 answer = f"{answer}\n\n{metric_line}"
             status = "ok"
 
+        if ecommerce:
+            answer += f"\n\n**{ECOMMERCE_SKILL.name}技能**　{ecommerce.definition}"
         if citations:
             answer = f"{answer}\n\n依据：{'、'.join(f'[{item}]' for item in citations)}"
         if notes:
@@ -794,11 +935,11 @@ def build_supervisor_graph(
         if intent in {"clarify", "reject"}:
             return "synthesize"
         if intent == "advise":
-            return "sql" if needs_data(state.get("question", "")) else "synthesize"
+            return "sql" if state.get("monthly_sales") or needs_data(state.get("question", "")) else "synthesize"
         return "sql"
 
     def metric_node(state: SupervisorState) -> dict:
-        answer = run_metric_skill(Path(state["db_path"]))
+        answer = run_metric_skill(Path(state["db_path"]), defaults)
         record_event(trace_path, state.get("trace_id", ""), "skill_metrics", status="ok")
         return {"doc_answer": answer, "status": "ok"}
 
@@ -853,6 +994,7 @@ def run_assistant(
     documents: list[str] | None = None,
     embedder: EmbeddingProvider | None = None,
     embedder_status: EmbedderStatus | None = None,
+    embedder_factory: Callable[[], tuple[EmbeddingProvider, EmbedderStatus]] | None = None,
     history: list[dict] | None = None,
     trace_path: Path | None = None,
     trace_id: str = "",
@@ -883,15 +1025,26 @@ def run_assistant(
         )
 
     from bi_agent.ingestion.doc_loader import read_documents
-    from bi_agent.ingestion.profiler import read_profiles
 
+    original = question
+    question = _expand_month_followup(question, history or [])
+    if question is None:
+        message = "请补充年份、要看的指标，以及按月分别统计还是整个区间合计。"
+        record_event(trace_path, trace_id, "supervisor_request", status="clarify", intent="clarify")
+        return AssistantResponse("clarify", "clarify", message, workspace.workspace_id, trace_id)
     profiles = read_profiles(workspace.db_path)
-    doc_sources = sorted({item.source for item in read_documents(workspace.db_path)})
+    source = order_source(profiles, workspace.ecommerce)
+    ecommerce = plan_ecommerce(question, source, load(workspace.db_path)) if source else None
+    if not ecommerce and embedder_factory is not None and embedder is None:
+        embedder, embedder_status = embedder_factory()
+    doc_sources = [] if ecommerce else sorted({item.source for item in read_documents(workspace.db_path)})
     graph = build_supervisor_graph(
         model,
         workspace=workspace,
         tables=tables or [profile.table_name for profile in profiles],
         documents=documents or doc_sources,
+        ecommerce=ecommerce,
+        defaults=source.metrics() if source else None,
         workspace_dir=Path(workspace_dir),
         embedder=embedder,
         embedder_status=embedder_status,
@@ -899,6 +1052,7 @@ def run_assistant(
     )
     initial: SupervisorState = {
         "question": question,
+        "month_followup": question != original,
         "trace_id": trace_id,
         "workspace_id": workspace.workspace_id,
         "workspace_dir": str(workspace_dir),
@@ -933,6 +1087,8 @@ def run_assistant(
         trace_id=trace_id,
         sql=sql_result.sql if sql_result else "",
         rows=sql_result.result if sql_result else None,
+        trend_rows=final.get("trend_rows"),
+        resolved_question=final.get("question", question),
         analysis=primary,
         rag=final.get("rag"),
         citations=tuple(final.get("citations") or ()),

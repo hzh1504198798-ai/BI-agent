@@ -1,25 +1,18 @@
-import json
-import sqlite3
-from contextlib import closing
-
-from bi_agent.data import load_olist_to_sqlite
 from bi_agent.models import FakeModel
-from bi_agent.workflow import run_agent
+from bi_agent.telemetry import read_trace
 
 
-def test_equivalent_query_can_recover_from_missing_item_view(csv_dir, tmp_path):
-    db = tmp_path / "fixture.db"
-    log = tmp_path / "trace.jsonl"
-    load_olist_to_sqlite(csv_dir, db)
-    with closing(sqlite3.connect(db)) as admin:
-        admin.execute("DROP VIEW bi_items")
-    result = run_agent(
-        "2017-01 SP 销售额",
-        model=FakeModel([{"intent": "query", "metric": "sales", "start_month": "2017-01", "state": "SP"}]),
-        db_path=db, trace_path=log,
-    )
-    assert result.status == "ok"
-    assert result.rows[0].value == "100.00"
-    assert result.evidence[0].params[-1] == "SP"
-    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert [event["attempt"] for event in events if event["step"] == "query"] == [1, 2]
+def test_query_recovers_from_missing_column_with_original_filter(ask_shop, shop, shop_tables):
+    sql = (f"SELECT SUM(i.price) AS sales FROM {shop_tables['orders']} o "
+           f"JOIN {shop_tables['order_items']} i ON i.order_id=o.order_id "
+           f"JOIN {shop_tables['customers']} c ON c.customer_id=o.customer_id "
+           "WHERE o.order_status='delivered' AND substr(o.order_purchase_timestamp,1,7)=? "
+           "AND c.customer_state=?")
+    model = FakeModel([{"intent": "query"}, {"sql": sql.replace("i.price", "i.missing_price")},
+                       {"sql": sql, "params": ["2017-01", "SP"]}])
+    result = ask_shop("2017-01 SP 销售额", model)
+    assert result.status == "ok", result.answer
+    assert result.rows.rows == ((100,),) and result.rows.params == ("2017-01", "SP")
+    events = read_trace(shop[1].trace_path, "shop")
+    assert [event["attempt"] for event in events if event["step"] == "sql_generate"] == [1, 2]
+    assert [event["status"] for event in events if event["step"] == "sql_check"] == ["retry", "ok"]

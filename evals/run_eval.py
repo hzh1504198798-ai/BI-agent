@@ -9,19 +9,19 @@ from contextlib import closing
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from statistics import median
+from typing import Literal
+from uuid import uuid4
 
-from bi_agent.db import read_profile
-from bi_agent.models import DeepSeekModel, FakeModel, ModelError, load_config
-from bi_agent.workflow import run_agent
+from pydantic import BaseModel, Field
+
+from bi_agent.agents.sql_agent import run_sql_agent
+from bi_agent.analysis import compare_periods, decompose_order_value
+from bi_agent.models import DeepSeekModel, ModelError, load_config
+from bi_agent.state import Evidence, shift_month
+from bi_agent.tools.analytics import compare_contributions
 
 
 ROOT = Path(__file__).parent
-
-
-def _shift(month, count):
-    year, value = map(int, month.split("-"))
-    adjusted_year, adjusted_month = divmod(12 * year + value - 1 + count, 12)
-    return f"{adjusted_year:04}-{adjusted_month + 1:02}"
 
 
 def reference_rows(db, plan, dimension, start, end):
@@ -31,7 +31,7 @@ def reference_rows(db, plan, dimension, start, end):
         "month": "substr(o.order_purchase_timestamp, 1, 7)",
     }
     label = expressions[dimension]
-    start_end = (start + "-01", _shift(end, 1) + "-01")
+    start_end = (start + "-01", shift_month(end, 1) + "-01")
     state = plan.get("state")
     if state:
         start_end += (state,)
@@ -79,95 +79,163 @@ def _display(metric, value):
     return str(value) if metric == "orders" else _fixed(Decimal(value) / 100)
 
 
-def check_case(db, case, response):
-    """返回第一个观察到的不一致；用例通过时返回 None。
+class SnapshotPlan(BaseModel):
+    """旧题库的输入协议，仅限评测，模型不能指定 SQL 或视图名。"""
 
-    参数：
-        case: 评测用例。
-        metrics: 被测系统算出的指标。
+    intent: Literal["query", "compare", "clarify", "reject"]
+    metric: Literal["sales", "orders", "aov", "payments"] | None = None
+    start_month: str | None = Field(default=None, pattern=r"^(19|20)\d\d-(0[1-9]|1[0-2])$")
+    end_month: str | None = Field(default=None, pattern=r"^(19|20)\d\d-(0[1-9]|1[0-2])$")
+    dimension: Literal["total", "month", "state", "category"] = "total"
+    state: str | None = Field(default=None, min_length=1, max_length=80)
+    limit: int = Field(default=20, ge=1, le=100)
+    comparison: Literal["previous_month", "previous_year"] = "previous_month"
 
-    返回：
-        不一致说明，或 None。
-    """
-    expected_status = case.get("expected_status", "ok")
-    if response.status != expected_status:
-        return f"status: expected {expected_status}, got {response.status}"
-    if expected_status != "ok":
-        return None
-    plan = case["plan"]
-    metric, start = plan["metric"], plan["start_month"]
-    end = plan.get("end_month", start)
-    dimension = plan.get("dimension", "total")
-    if response.metric != metric or not response.evidence:
-        return "metric or evidence"
-    if plan["intent"] == "query":
-        source = reference_rows(db, plan, dimension, start, end)
-        values = [(label, _value(metric, cents, count)) for label, cents, count in source]
-        if dimension in {"state", "category"}:
-            values.sort(key=lambda row: (row[1] is None, -(row[1] or 0), row[0]))
-        expected = [(label, _display(metric, value)) for label, value in values[:plan.get("limit", 20)]]
-        actual = [(row.label, row.value) for row in response.rows]
-        return None if expected == actual and response.period == (start, end) else "query values or period"
-    old_month = _shift(start, -12 if plan.get("comparison") == "previous_year" else -1)
-    _, old_cents, old_count = reference_rows(db, plan, "total", old_month, old_month)[0]
-    _, new_cents, new_count = reference_rows(db, plan, "total", start, start)[0]
-    old_value = _value(metric, old_cents, old_count)
-    new_value = _value(metric, new_cents, new_count)
-    delta = new_value - old_value
-    expected = {
-        "previous": _display(metric, old_value), "current": _display(metric, new_value),
-        "delta": _display(metric, delta),
-        "percent": _fixed(Decimal(delta) * 100 / old_value) if old_value else None,
-    }
-    actual = response.analysis or {}
-    if response.period != (old_month, start) or any(actual.get(key) != value for key, value in expected.items()):
-        return "comparison values or period"
+
+def _prompt(question):
+    return (
+        "把问题转换为一个 JSON 对象。写操作 reject，缺指标或时间 clarify，查询 query，"
+        "两期对比 compare。start_month 为查询起月或对比的当前月，end_month 仅用于范围查询，"
+        "格式 YYYY-MM。同比 previous_year，环比 previous_month。指定客户州用 state。"
+        "同时分析州和品类时 dimension 取 total。只输出符合以下约束的 JSON。\n"
+        + json.dumps(SnapshotPlan.model_json_schema(), ensure_ascii=False)
+        + "\n问题：" + json.dumps(question, ensure_ascii=False)
+    )
+
+
+def _query(db_path, plan, start, end, dimension, trace_path, trace_id):
+    """针对整数分快照构造固定查询，执行、超时、只读检查复用当前取数专员。"""
+    label = {"total": "'全部'", "state": "state", "category": "category",
+             "month": "substr(purchased_at, 1, 7)"}[dimension]
+    payment = plan.metric == "payments"
+    view = "bi_orders" if payment else "bi_items"
+    amount = "payment_cents" if payment else "sales_cents"
+    sql = (f"SELECT {label} AS label, SUM({amount}) AS cents, COUNT(DISTINCT order_id) AS n "
+           f"FROM {view} WHERE purchased_at >= ? AND purchased_at < ?")
+    params = (start + "-01", shift_month(end, 1) + "-01")
+    if plan.state:
+        sql += " AND state = ?"
+        params += (plan.state,)
+    if dimension != "total":
+        sql += " GROUP BY 1 ORDER BY 1"
+    result = run_sql_agent(
+        "Olist 快照核验", model=None, workspace_id="olist", workspace_dir=db_path.parent,
+        db_path=db_path, prepared_query=Evidence(sql, params), trace_id=trace_id, trace_path=trace_path,
+    )
+    if not result.ok or result.result is None or result.result.truncated:
+        raise ValueError(result.error_message or "快照查询失败或被截断")
+    return [(label, cents, n) for label, cents, n in result.result.rows if n]
+
+
+def _check_plan(db, db_path, case, plan, months, trace_path, trace_id):
+    """在快照视图执行计划，与独立原表 SQL 比对。返回实际状态及差异。"""
+    if plan.intent in {"clarify", "reject"}:
+        return ("clarify" if plan.intent == "clarify" else "rejected"), None
+    metric, start = plan.metric, plan.start_month
+    end = plan.end_month or start
+    if not metric or not start or end < start or (metric == "payments" and plan.dimension == "category"):
+        return "clarify", None
+    compare = plan.intent == "compare"
+    old = shift_month(start, -12 if plan.comparison == "previous_year" else -1) if compare else start
+
+    def run(first, last, dim):
+        return _query(db_path, plan, first, last, dim, trace_path, trace_id)
+
+    def reference(first, last, dim):
+        return reference_rows(db, case["plan"], dim, first, last)
+
+    expected = SnapshotPlan.model_validate(case["plan"])
+    if (plan.intent, metric, start, end, plan.dimension, plan.state, plan.comparison, plan.limit) != (
+        expected.intent, expected.metric, expected.start_month, expected.end_month or expected.start_month,
+        expected.dimension, expected.state, expected.comparison, expected.limit,
+    ):
+        return "error", "metric, period, dimension or filter"
+    if any(m not in months for m in (old, start, end)):
+        return "no_data", None
+    if not compare:
+        def values(rows, limit):
+            data = [(label, _value(metric, amount, count)) for label, amount, count in rows]
+            if plan.dimension in {"state", "category"}:
+                data.sort(key=lambda row: (row[1] is None, -(row[1] or 0), row[0]))
+            return [(label, _display(metric, value)) for label, value in data[:limit]]
+
+        observed = run(start, end, plan.dimension)
+        if not observed:
+            return "no_data", None
+        actual = values(observed, plan.limit)
+        target = values(reference(start, end, plan.dimension), expected.limit)
+        return "ok", None if actual == target else "query values or limit"
+
+    previous, current = run(old, old, "total"), run(start, start, "total")
+    if not previous or not current:
+        return "no_data", None
+    _, amount0, n0 = previous[0]
+    _, amount1, n1 = current[0]
+    a, b = _value(metric, amount0, n0), _value(metric, amount1, n1)
+    if a is None or b is None:
+        return "no_data", None
+    _, ref0, count0 = reference(old, old, "total")[0]
+    _, ref1, count1 = reference(start, start, "total")[0]
+    x, y = _value(metric, ref0, count0), _value(metric, ref1, count1)
+    change = compare_periods(a, b)
+    rate = Decimal(y - x) * 100 / x if x else None
+    if (a, b, change["delta"], change["percent"]) != (x, y, y - x, rate):
+        return "ok", "comparison values"
     if metric == "sales":
-        difference_count = (new_count - old_count) * Decimal(old_cents) / old_count
-        expected_factors = {
-            "order_count": _display(metric, difference_count),
-            "order_value": _display(metric, delta - difference_count),
-        }
-        if actual.get("factors") != expected_factors:
-            return "order quantity and value contributions"
-        dims = [dimension] if dimension in {"state", "category"} else ["state", "category"]
-        if set(actual.get("dimensions", {})) != set(dims):
-            return "analysis dimensions"
-        for name in dims:
-            old = {label: amount for label, amount, _ in reference_rows(db, plan, name, old_month, old_month)}
-            new = {label: amount for label, amount, _ in reference_rows(db, plan, name, start, start)}
-            expected_changes = {label: new.get(label, 0) - old.get(label, 0) for label in set(old) | set(new)}
-            observed = actual["dimensions"][name]
-            if len(observed) != len(expected_changes) or any(
-                expected_changes.get(row["label"]) != row["delta_cents"] for row in observed
-            ):
-                return f"{name} contributions"
-    return None
+        factors = decompose_order_value(amount0, n0, amount1, n1)
+        volume = Decimal(ref0) * (count1 - count0) / count0
+        if (_fixed(factors["order_count"]), _fixed(factors["order_value"])) != (
+            _fixed(volume), _fixed(y - x - volume)
+        ):
+            return "ok", "order quantity and value contributions"
+        dims = [plan.dimension] if plan.dimension in {"state", "category"} else ["state", "category"]
+        for dim in dims:
+            left, right = [{k: v for k, v, _ in run(m, m, dim)} for m in (old, start)]
+            actual = {r["label"]: r["delta"] for r in compare_contributions(left, right)}
+            before, after = [{k: v for k, v, _ in reference(m, m, dim)} for m in (old, start)]
+            if actual != {k: after.get(k, 0) - before.get(k, 0) for k in before.keys() | after.keys()}:
+                return "ok", f"{dim} contributions"
+    return "ok", None
 
 
 def evaluate(cases, db_path, backend, *, model=None, trace_path=None):
-    profile = read_profile(db_path)
+    if backend not in {"deepseek", "replay"} or (backend == "deepseek" and model is None):
+        raise ValueError("评测需要合法的后端及对应的模型配置")
+    db_path = Path(db_path).resolve()
     runs = []
-    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as reference:
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as reference:
+        profile = json.loads(reference.execute("SELECT profile_json FROM dataset_profile").fetchone()[0])
+        months = set(profile["complete_months"])
         for case in cases:
-            selected_model = FakeModel([case["plan"]]) if backend == "replay" else model
             started = time.monotonic()
-            response = run_agent(case["question"], model=selected_model, db_path=db_path, trace_path=trace_path)
-            latency = round((time.monotonic() - started) * 1000)
-            reason = check_case(reference, case, response)
+            trace_id = uuid4().hex
+            usage = None
+            try:
+                if backend == "deepseek":
+                    usage = model.complete(_prompt(case["question"]))
+                plan = SnapshotPlan.model_validate(usage.payload if backend == "deepseek" else case["plan"])
+                status, reason = _check_plan(reference, db_path, case, plan, months, trace_path, trace_id)
+                expected = case.get("expected_status", "ok")
+                if status != expected:
+                    reason = f"status: expected {expected}, got {status}"
+            except (ModelError, ValueError, sqlite3.Error) as exc:
+                status, reason = "error", str(exc)
             runs.append({
-                "id": case["id"], "category": case["category"], "status": response.status,
-                "passed": reason is None, "reason": reason, "latency_ms": latency,
-                "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
-                "trace_id": response.trace_id,
+                "id": case["id"], "category": case["category"], "status": status,
+                "passed": reason is None, "reason": reason,
+                "latency_ms": round((time.monotonic() - started) * 1000),
+                "input_tokens": usage.input_tokens if usage else None,
+                "output_tokens": usage.output_tokens if usage else None,
+                "trace_id": trace_id,
             })
+
     times = sorted(run["latency_ms"] for run in runs)
     return {
         "backend": backend, "model": getattr(model, "model", None),
         "model_settings": {
             "thinking": "disabled", "max_output_tokens": model.max_output_tokens,
         } if isinstance(model, DeepSeekModel) else None,
-        "snapshot_hashes": profile["sha256"], "total": len(runs),
+        "protocol": "snapshot-sql-v2", "snapshot_hashes": profile["sha256"], "total": len(runs),
         "passed": sum(run["passed"] for run in runs),
         "p50_ms": median(times) if times else None,
         "p95_ms": times[math.ceil(0.95 * len(times)) - 1] if times else None,

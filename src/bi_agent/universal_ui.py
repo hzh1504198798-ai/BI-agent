@@ -1,8 +1,4 @@
-"""通用多智能体工作台。
-
-一个页面承载完整闭环：上传表格与文档、建立工作区、提问，
-然后查看结论、执行流、图表、明细与依据。
-"""
+"""统一工作台的导航、工作区管理与分析交互。"""
 
 import csv
 import io
@@ -11,8 +7,10 @@ from uuid import uuid4
 
 import streamlit as st
 
+from bi_agent import ui_elements as ui
 from bi_agent.agents.supervisor import AssistantResponse, run_assistant
 from bi_agent.ingestion.sources import SourceError
+from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.memory import (
     MetricMemory,
     extract_filter,
@@ -23,6 +21,7 @@ from bi_agent.memory import (
 from bi_agent.models import Config, DeepSeekModel, ModelError
 from bi_agent.rag.embedding import prepare_embedder
 from bi_agent.skills import audit_workspace
+from bi_agent.skills.ecommerce import order_source
 from bi_agent.telemetry import export_trace_summary
 from bi_agent.tools.mcp_client import available_tools
 from bi_agent.workspaces import (
@@ -32,6 +31,7 @@ from bi_agent.workspaces import (
     list_workspaces,
     rebuild_index,
     rename_workspace,
+    save_ecommerce_mapping,
 )
 
 TABLE_TYPES = ["csv", "tsv", "xlsx"]
@@ -40,7 +40,7 @@ MAX_TURNS = 6
 
 
 def _render_create_form(config: Config) -> None:
-    """上传、命名、显式建库，放在侧栏里。
+    """上传、命名并显式创建新工作区。
 
     参数：
         config: 全局配置。
@@ -82,114 +82,213 @@ def _render_create_form(config: Config) -> None:
             except Exception as exc:  # 不能因为一个坏文件就让整个页面崩掉
                 st.error(f"建库失败：{exc}")
                 return
-        st.session_state.universal_active = build.workspace.workspace_id
-        st.session_state.universal_new_open = False
-        st.session_state.pop("universal_answer", None)
-        st.session_state.pop("universal_new_name", None)
+        st.session_state.new_workspace_id = build.workspace.workspace_id
+        _switch_workspace()
         if build.notices:
             st.session_state.universal_notices = list(build.notices)
         st.rerun()
 
 
-def _render_workspace_actions(config: Config, workspace: WorkspaceSummary) -> None:
-    new_name = st.text_input(
-        "新名称",
-        value=workspace.name,
-        key=f"rename_{workspace.workspace_id}",
-        max_chars=40,
-        help="只改变显示名称，目录与追踪编号保持不变。",
-    )
-    if st.button("保存名称", key="save_workspace_name"):
-        if rename_workspace(config.workspace_dir, workspace.workspace_id, new_name):
-            st.toast("名称已更新")
-            st.rerun()
-        else:
-            st.warning("名称不能为空。")
-    if st.button("重建索引", key="rebuild_index"):
-        with st.spinner("正在重建向量索引"):
-            try:
-                result = rebuild_index(config, workspace.workspace_id)
-                st.toast(f"索引已重建：{result.get('schema_chunks', 0)} 表 / {result.get('doc_chunks', 0)} 文档")
-            except Exception as exc:
-                st.error(f"重建失败：{exc}")
-    if st.button("删除工作区", key="delete_workspace"):
-        delete_workspace(config.workspace_dir, workspace.workspace_id)
-        st.session_state.pop("universal_answer", None)
-        st.rerun()
-
-    st.divider()
-    _render_memory_panel(workspace)
+PAGES = (
+    ("home", "工作台", "home"),
+    ("manage", "工作区管理", "folder_open"),
+    ("health", "数据体检", "monitoring"),
+    ("metrics", "指标口径", "track_changes"),
+    ("tools", "外部工具", "work_outline"),
+)
 
 
-def _render_sidebar(config: Config, summaries: list[WorkspaceSummary]) -> WorkspaceSummary | None:
-    """工作区导航栏，布局参考聊天产品的左侧栏。
+def _go(page: str, question: str = "") -> None:
+    st.session_state["bi_page"] = page
+    st.session_state["draft_question"] = question
+    st.session_state.pop("confirm_delete", None)
 
-    参数：
-        config: 全局配置。
-        summaries: 已有工作区列表。
-    返回：
-        当前选中的工作区；没有工作区时返回 None。
-    """
+
+def _switch_workspace() -> None:
+    st.session_state.pop("universal_answer", None)
+    st.session_state.pop("result_question", None)
+    _go("home")
+
+
+def _navigation(config: Config, spaces: list[WorkspaceSummary]) -> WorkspaceSummary | None:
+    state = st.session_state
+    labels = {item.workspace_id: item.name for item in spaces}
+    requested = state.pop("new_workspace_id", None)
+    if requested in labels:
+        state.universal_active = requested
+    if state.get("universal_active") not in labels:
+        state.pop("universal_active", None)
+        if state.get("bi_page") not in (None, "tools", "upload", "manage"):
+            _switch_workspace()
+    page = state.setdefault("bi_page", "home")
+    active = {"result": "home", "history": "home", "examples": "home", "upload": "manage"}.get(page, page)
     with st.sidebar:
-        st.markdown("### 工作区")
-        if st.button("＋ 新建工作区", key="universal_new_toggle", use_container_width=True):
-            st.session_state.universal_new_open = not st.session_state.get("universal_new_open", False)
-        if st.session_state.get("universal_new_open") or not summaries:
-            _render_create_form(config)
-            st.divider()
-        if not summaries:
-            st.caption("还没有工作区。")
-            _render_mcp_tools()
-            return None
+        ui.brand()
+        with st.container(key="bi_nav"):
+            for name, label, symbol in PAGES:
+                st.button(label, icon=f":material/{symbol}:", key=f"nav_{name}", width="stretch",
+                          type="primary" if name == active else "tertiary", on_click=_go, args=(name,),
+                          disabled=not spaces and name in {"health", "metrics"})
+        ui.mascot()
 
-        ids = [item.workspace_id for item in summaries]
-        labels = {item.workspace_id: item.name for item in summaries}
-        stored = st.session_state.get("universal_active")
-        if stored is not None and stored not in ids:
-            # 控件在下面才创建，因此这里可以安全地清掉失效的旧值。
-            st.session_state.pop("universal_active", None)
-        chosen = st.radio(
-            "选择一个工作区",
-            ids,
-            format_func=lambda value: labels.get(value, value),
-            key="universal_active",
-            label_visibility="collapsed",
-        )
-        selected = next(item for item in summaries if item.workspace_id == chosen)
-        st.caption(selected.describe())
-        if selected.index_status:
-            st.caption(f"索引 {selected.index_status} · 向量 {selected.embedding_backend or 'local'}")
-        with st.expander("管理当前工作区"):
-            _render_workspace_actions(config, selected)
-        _render_mcp_tools()
-        return selected
+    with st.container(key="topbar", horizontal=True, wrap=False, vertical_alignment="center"):
+        st.html(f'<div class="current">{ui.icon("stack")}<b>当前工作区</b></div>', width="content")
+        chosen = None
+        if spaces:
+            chosen = st.selectbox("当前工作区", list(labels), format_func=labels.get, key="universal_active",
+                                  label_visibility="collapsed", on_change=_switch_workspace, width=220)
+        else:
+            st.caption("尚未创建")
+        with st.popover("显示设置", icon=":material/light_mode:", key="appearance", help="显示设置"):
+            st.markdown("**显示设置**")
+            st.toggle("精简欢迎横幅", key="compact_home")
+            st.toggle("放大正文", key="large_type")
+        with st.popover("会话信息", icon=":material/account_circle:", key="session_info", help="当前会话"):
+            st.markdown("**当前会话**")
+            st.caption(f"工作区数量 · {len(spaces)}")
+            st.caption(f"对话模型 · {config.model}" if config.api_key else "离线模式 · 未设置对话模型")
+            st.caption("每个工作区在本次会话中保留最近 6 轮问答。")
+    if state.get("large_type"):
+        st.html("<style>.stApp { --bi-text: 18px; } .stApp [data-testid=stMarkdownContainer] p, "
+                ".stApp textarea {font-size: 18px;}</style>")
+    return next((space for space in spaces if space.workspace_id == chosen), None)
+
+
+def _render_workspace_actions(config: Config, workspace: WorkspaceSummary) -> None:
+    _render_workspace_header(workspace)
+    with st.container(border=True, key="manage_card"):
+        ui.title("管理当前工作区", "stack")
+        new_name = st.text_input("工作区名称", value=workspace.name, key=f"rename_{workspace.workspace_id}",
+                                 max_chars=40, help="更改显示名称，保留目录、数据和追踪编号。")
+        with st.container(horizontal=True):
+            if st.button("保存名称", key="save_workspace_name", type="primary"):
+                if rename_workspace(config.workspace_dir, workspace.workspace_id, new_name):
+                    st.toast("名称已更新")
+                    st.rerun()
+                else:
+                    st.warning("名称不能为空。")
+            if st.button("重建索引", key="rebuild_index", icon=":material/refresh:"):
+                with st.spinner("正在重建向量索引"):
+                    try:
+                        result = rebuild_index(config, workspace.workspace_id)
+                    except Exception as exc:
+                        st.error(f"重建失败：{exc}")
+                    else:
+                        st.toast(f"索引已重建，共 {result.get('schema_chunks', 0)} 表、{result.get('doc_chunks', 0)} 段文档")
+                        st.rerun()
+            if st.button("删除工作区", key="delete_workspace", icon=":material/delete_outline:"):
+                st.session_state.confirm_delete = workspace.workspace_id
+        if st.session_state.get("confirm_delete") == workspace.workspace_id:
+            st.warning(f"将删除「{workspace.name}」的全部数据、口径和索引，无法撤销。")
+            with st.container(horizontal=True):
+                if st.button("确认删除", key="confirm_workspace_delete"):
+                    delete_workspace(config.workspace_dir, workspace.workspace_id)
+                    _save_conversation(workspace.workspace_id, [])
+                    _switch_workspace()
+                    st.rerun()
+                st.button("取消", on_click=_go, args=("manage",), key="cancel_workspace_delete")
+    with st.container(border=True, key="profiles_card"):
+        ui.title("数据表与字段", "stack")
+        _render_tables(workspace)
+
+
+def _render_tables(workspace: WorkspaceSummary) -> None:
+    profiles = read_profiles(workspace.db_path)
+    if not profiles:
+        st.caption("此工作区仅包含文档。")
+    for table in profiles:
+        with st.expander(f"{table.table_name} · {table.row_count:,} 行 · {len(table.columns)} 列"):
+            st.caption(table.source)
+            st.dataframe([{"字段": col.name, "类型": col.logical_type, "空值率": f"{col.null_rate:.1%}",
+                           "不同值": col.distinct_count} for col in table.columns], hide_index=True)
+
+
+def _render_ecommerce(workspace: WorkspaceSummary) -> None:
+    profiles = read_profiles(workspace.db_path)
+    config = workspace.ecommerce
+    standard = order_source(profiles, {})
+    active = order_source(profiles, config)
+    prefix = f"ecommerce_{workspace.workspace_id}"
+    with st.expander("电商分析技能 · " + ("已启用" if active else "未启用"), expanded=True):
+        if active:
+            st.caption(active.describe())
+            st.caption("可问「每月销售额趋势」「订单量是多少」「客单价是多少」。人工口径不同时转通用分析。")
+        if standard:
+            candidate = {"disabled": True} if active else {}
+            label = "停用电商技能" if active else "启用 Olist 口径"
+            if not active:
+                st.caption(standard.describe())
+        else:
+            tables = {t.table_name: t for t in profiles if len(t.columns) >= 3}
+            if not tables:
+                st.caption("需上传至少含订单号、日期和金额的订单表。")
+                return
+            st.caption("仅适用于一行一单的表。请确认金额为整单销售额，所有行均应纳入统计。")
+            names = list(tables)
+            current = config.get("table")
+            table = st.selectbox("订单表", names, index=names.index(current) if current in names else 0,
+                                 key=prefix + "_table")
+            columns = [col.name for col in tables[table].columns]
+            candidate = {"table": table}
+            for field, title, aliases in (
+                ("key", "唯一订单号", ["order_id", "订单号"]),
+                ("date", "订单日期", ["order_date", "date", "订单日期"]),
+                ("amount", "整单销售额", ["amount", "sales", "销售额"]),
+            ):
+                options = [config.get(field), *aliases]
+                index = next((columns.index(name) for name in options if name in columns), 0)
+                candidate[field] = st.selectbox(title, columns, index=index, key=f"{prefix}_{table}_{field}")
+            candidate["currency"] = st.text_input("币种代码", value=config.get("currency", "CNY"),
+                                                  max_chars=3, key=prefix + "_currency").strip().upper()
+            label = "确认并启用订单口径"
+            if active and st.button("停用电商技能", key=prefix + "_disable"):
+                save_ecommerce_mapping(workspace, {})
+                st.session_state.pop("universal_answer", None)
+                st.rerun()
+        if st.button(label, key=prefix + "_apply"):
+            if not standard and not order_source(profiles, candidate):
+                st.warning("请选三个不同字段，订单号须唯一，日期和金额须类型正确且无空值，币种用三个英文字母。")
+                return
+            save_ecommerce_mapping(workspace, candidate)
+            st.session_state.pop("universal_answer", None)
+            st.rerun()
 
 
 def _render_mcp_tools() -> None:
-    """展示通过 MCP 发现的外部工具；列表带缓存。"""
-    try:
-        tools = available_tools()
-    except Exception as exc:  # 服务器连不上时，页面不能跟着坏掉
-        with st.expander("外部工具（MCP）"):
-            st.caption(f"发现失败：{exc}")
-        return
-    if not tools:
-        return
-    with st.expander(f"外部工具（MCP）· {len(tools)} 个"):
-        for tool in tools:
-            st.caption(f"{tool.name} · {tool.description}")
-        st.caption("问「把 100 美元折算成人民币」这类问题时会被路由到外部工具。")
+    with st.container(border=True, key="tools_card"):
+        ui.title("外部工具", "puzzle", "通过 MCP 发现可用服务，提交问题后由主管调度工具。")
+        refresh = st.button("重新发现", icon=":material/refresh:", key="refresh_tools")
+        try:
+            tools = available_tools(ttl=0) if refresh else available_tools()
+        except Exception as exc:
+            st.error(f"发现失败：{exc}")
+            return
+        if not tools:
+            st.info("未发现可用工具，请检查 .mcp.json 中的服务配置和连接。")
+            return
+        st.caption(f"已发现 {len(tools)} 个工具")
+        for i, tool in enumerate(tools):
+            with st.container(border=True, key=f"tool_{i}_card"):
+                st.markdown(f"**{tool.name}**")
+                st.write(tool.description)
+                state = "已声明只读" if tool.read_only else "可调用" if tool.allowed() else "已限制"
+                st.caption(f"{tool.server} · {state}")
+                if tool.schema:
+                    with st.expander("参数说明"):
+                        st.json(tool.schema)
+        if any(tool.name == "fx_rate" for tool in tools) and st.session_state.get("universal_active"):
+            st.button("试试汇率换算", key="try_fx", on_click=_go, args=("home", "把 100 美元折算成人民币"))
 
 
 def _render_workspace_header(workspace: WorkspaceSummary) -> None:
-    with st.container(border=True):
+    with st.container(border=True, key="summary_card"):
         st.markdown(f"#### {workspace.name}")
-        bits = [workspace.describe()]
+        bits = [workspace.describe(), f"索引 {workspace.index_status} · 向量 {workspace.embedding_backend or 'local'}"]
         if workspace.name != workspace.workspace_id:
             bits.append(f"编号 {workspace.workspace_id}")
         st.caption(" · ".join(bits))
         if workspace.sources:
-            st.caption("来源：" + "、".join(workspace.sources[:6]))
+            st.caption("来源：" + "、".join(workspace.sources))
 
 
 def _render_flow(trace: dict) -> None:
@@ -211,6 +310,7 @@ def _render_flow(trace: dict) -> None:
                 "步骤": step.get("label") or step.get("step"),
                 "状态": "完成" if step.get("status") in {"ok", "", None} else step.get("status"),
                 "耗时": shown,
+                "说明": _step_detail(step.get("detail") or {}),
             }
         )
     st.dataframe(rows, hide_index=True)
@@ -221,6 +321,12 @@ def _render_flow(trace: dict) -> None:
         tokens.append(f"输出 {trace['output_tokens']:,} tokens")
     if tokens:
         st.caption(" · ".join(tokens))
+
+
+def _step_detail(detail: dict) -> str:
+    fields = (("metric", "指标"), ("period", "区间"), ("attempt", "尝试"),
+              ("rows", "行数"), ("code", "原因"), ("error_code", "原因"))
+    return " · ".join(f"{label} {detail[key]}" for key, label in fields if detail.get(key) is not None)
 
 
 def _download_button(response: AssistantResponse) -> None:
@@ -241,8 +347,19 @@ def _download_button(response: AssistantResponse) -> None:
 
 def _render_evidence(response: AssistantResponse) -> None:
     if response.sql:
-        st.html('<span class="bi-readonly">sqlglot 只读校验通过 · 单条 SELECT</span>')
+        if response.rows is not None:
+            st.html('<span class="bi-readonly">sqlglot 只读校验通过 · 单条 SELECT</span>')
+        if response.trend_rows:
+            st.caption("主图依据 · 分组归因")
         st.code(response.sql, language="sql")
+        if response.rows and response.rows.params:
+            st.caption("绑定参数（按 ? 顺序）　" + " · ".join(map(str, response.rows.params)))
+        if response.trend_rows:
+            with st.expander("首轮趋势的 SQL 与明细"):
+                st.code(response.trend_rows.sql, language="sql")
+                if response.trend_rows.params:
+                    st.caption("绑定参数（按 ? 顺序）　" + " · ".join(map(str, response.trend_rows.params)))
+                st.dataframe(response.trend_rows.as_dicts(), hide_index=True)
     else:
         st.info("本次没有执行 SQL。")
     rag = response.rag
@@ -262,8 +379,8 @@ def _render_evidence(response: AssistantResponse) -> None:
 def _render_answer(config: Config, response: AssistantResponse) -> None:
     trace = export_trace_summary(config.trace_path, response.trace_id)
     left, right = st.columns([1, 1.25], gap="medium")
-    with left, st.container(border=True):
-        st.subheader("分析结论")
+    with left, st.container(border=True, key="analysis_card"):
+        ui.title("分析结论", "bolt")
         if response.status == "ok":
             st.markdown(response.answer)
         elif response.status == "rejected":
@@ -275,13 +392,12 @@ def _render_answer(config: Config, response: AssistantResponse) -> None:
         with st.expander("多智能体执行流（耗时与 Token）"):
             _render_flow(trace)
 
-    with right, st.container(border=True):
+    with right, st.container(border=True, key="chart_card"):
         charts, detail, evidence = st.tabs(["图表", "明细数据", "依据"])
         with charts:
             analysis = response.analysis
             if analysis is not None and analysis.chart_spec:
                 st.plotly_chart(analysis.chart_spec, width="stretch")
-                st.caption(analysis.summary)
             elif analysis is not None and len(analysis.rows) == 1:
                 value = analysis.metrics.get("结果") or str(analysis.rows[0][-1])
                 st.metric("查询结果", value)
@@ -305,87 +421,187 @@ def _render_answer(config: Config, response: AssistantResponse) -> None:
             _render_evidence(response)
 
 
-def _render_ask(config: Config, workspace: WorkspaceSummary) -> None:
-    st.markdown("#### 提问")
-    if not config.api_key:
-        st.caption("当前未配置 DEEPSEEK_API_KEY，只能检索资料，无法生成 SQL。")
-    with st.form("universal_question_form"):
-        question = st.text_area(
-            "问题",
-            key="universal_question",
-            height=90,
-            max_chars=2000,
-            placeholder="例如：各品类的销售额分别是多少？年度预算超支会怎么处理？",
-        )
-        submitted = st.form_submit_button("提交分析", type="primary", key="ask_universal")
-    if submitted:
-        if not question.strip():
-            st.warning("请输入问题。")
-            return
-        model = None
-        if config.api_key:
-            try:
-                model = DeepSeekModel(config)
-            except ModelError as exc:
-                st.warning(str(exc))
-        embedder, status = prepare_embedder(config)
-        history = _conversation(workspace.workspace_id)
-        with st.spinner("智能体协作中"):
-            try:
-                response = run_assistant(
-                    question,
-                    workspace=workspace,
-                    model=model,
-                    workspace_dir=config.workspace_dir,
-                    embedder=embedder,
-                    embedder_status=status,
-                    trace_path=config.trace_path,
-                    trace_id=uuid4().hex,
-                    history=history,
-                )
-            except Exception as exc:  # 工作区被删掉时，页面不能直接报错
-                st.error(f"分析未能完成：{exc}")
-                return
-        st.session_state.universal_answer = response
-        history.append({"question": question, "answer": response.answer})
-        del history[:-MAX_TURNS]
-        _save_conversation(workspace.workspace_id, history)
-
-    _render_history(workspace)
-
-    response = st.session_state.get("universal_answer")
-    if response is not None and response.workspace_id == workspace.workspace_id:
-        _render_answer(config, response)
-
-
 def _conversation(workspace_id: str) -> list[dict]:
-    """短期记忆：当前工作区最近几轮的问答，存在会话里。
-
-    参数：
-        workspace_id: 工作区编号。
-    返回：
-        轮次列表。
-    """
-    store = st.session_state.setdefault("universal_history", {})
-    return list(store.get(workspace_id, []))
+    return list(st.session_state.setdefault("universal_history", {}).get(workspace_id, []))
 
 
 def _save_conversation(workspace_id: str, history: list[dict]) -> None:
-    st.session_state.setdefault("universal_history", {})[workspace_id] = history
+    st.session_state.setdefault("universal_history", {})[workspace_id] = history[-MAX_TURNS:]
+
+
+def _show_turn(turn: dict) -> None:
+    if turn.get("response"):
+        st.session_state.universal_answer = turn["response"]
+        st.session_state.result_question = turn["question"]
+        _go("result")
+    else:
+        _go("home", turn["question"])
+
+
+def _clear_history(workspace_id: str) -> None:
+    _save_conversation(workspace_id, [])
+    st.session_state.pop("universal_answer", None)
+    st.session_state.pop("result_question", None)
+    _go("home")
+
+
+def _ask(config: Config, workspace: WorkspaceSummary, *, followup: bool = False, ecommerce: bool = False) -> None:
+    if followup:
+        hint = "输入追问，沿用当前工作区的对话记忆…"
+    elif ecommerce:
+        hint = "例如：分析各月销售额趋势及原因。"
+    elif workspace.table_count:
+        hint = "例如：这份数据质量怎么样？"
+    else:
+        hint = "例如：请概括文档中的主要内容，并给出依据。"
+    if "draft_question" in st.session_state:
+        st.session_state.universal_question = st.session_state.pop("draft_question")
+    with st.form("universal_question_form", border=False):
+        question = st.text_area(
+            "继续追问" if followup else "分析任务", label_visibility="collapsed",
+            key="universal_question", height=88 if followup else 128, max_chars=2000,
+            placeholder=hint,
+        )
+        with st.container(horizontal=True, key="submit_row"):
+            submitted = st.form_submit_button("继续分析" if followup else "开始分析", type="primary",
+                                              icon=":material/play_arrow:", key="ask_universal")
+            st.form_submit_button("重置", key="reset_question", icon=":material/refresh:",
+                                  on_click=_reset_question)
+    if not submitted:
+        return
+    if not question.strip():
+        st.warning("请输入问题。")
+        return
+    history = _conversation(workspace.workspace_id)
+    # 追问沿用实际执行的问题。旧会话缺少改写结果时仍可使用原问。
+    context = []
+    for item in history:
+        previous = item.get("response")
+        context.append({
+            "question": item["question"],
+            "answer": item["answer"],
+            "resolved_question": getattr(previous, "resolved_question", ""),
+            "status": getattr(previous, "status", "ok"),
+            "intent": getattr(previous, "intent", None),
+        })
+    model = None
+    if config.api_key:
+        try:
+            model = DeepSeekModel(config)
+        except ModelError as exc:
+            st.warning(str(exc))
+    with st.spinner("正在分析，请稍候…"):
+        try:
+            response = run_assistant(
+                question, workspace=workspace, model=model, workspace_dir=config.workspace_dir,
+                embedder_factory=lambda: prepare_embedder(config), trace_path=config.trace_path,
+                trace_id=uuid4().hex, history=context,
+            )
+        except Exception as exc:
+            st.error(f"分析未能完成：{exc}")
+            return
+    turn = {"question": question.strip(), "answer": response.answer, "response": response}
+    _save_conversation(workspace.workspace_id, history + [turn])
+    _show_turn(turn)
+    st.rerun()
+
+
+def _reset_question() -> None:
+    st.session_state.universal_question = ""
+
+
+def _examples(workspace: WorkspaceSummary, enabled: bool) -> list[str]:
+    examples = ["数据质量怎么样？", "当前工作区的指标口径是什么？"] if workspace.table_count else []
+    if enabled:
+        examples[:0] = ["分析各月销售额趋势及原因", "各月订单量分别是多少？", "客单价是多少？"]
+    if workspace.doc_count:
+        examples.append("请概括文档中的主要制度和要求，并给出依据。")
+    if not enabled and workspace.table_count:
+        examples.append("这些表怎么关联？")
+    return examples
+
+
+def _question_links(items: list[dict], prefix: str) -> None:
+    symbols = ("show_chart", "calendar_month", "sell", "query_stats", "description", "insights")
+    for i, item in enumerate(items):
+        text = item["question"]
+        label = text if len(text) <= 24 else text[:23] + "…"
+        st.button(label, key=f"{prefix}_{i}", icon=f":material/{symbols[i % len(symbols)]}:",
+                  width="stretch", help=text if label != text else None,
+                  type="tertiary", on_click=_show_turn, args=(item,))
+
+
+def _render_home(config: Config, workspace: WorkspaceSummary, examples: bool = False) -> None:
+    if not st.session_state.get("compact_home"):
+        ui.welcome()
+    enabled = bool(order_source(read_profiles(workspace.db_path), workspace.ecommerce))
+    history = _conversation(workspace.workspace_id)
+    samples = [{"question": q} for q in _examples(workspace, enabled)]
+    with st.container(key="home_layout"):
+        main, side = st.columns([1.55, 1], gap="medium")
+        with main, st.container(key="task_panel", border=True):
+            ui.title("通用多智能体分析", "bolt", "主管智能体协调取数与分析，生成可核对的结论。")
+            ui.features()
+            st.html('<h3 class="task-label">分析任务</h3>')
+            with st.container(horizontal=True, key="task_modes"):
+                for name, label, symbol in (("home", "文本提问", "edit_square"),
+                                             ("upload", "上传文件", "cloud_upload"),
+                                             ("examples", "示例问题", "grid_view")):
+                    selected = name == ("examples" if examples else "home")
+                    st.button(label, icon=f":material/{symbol}:", key=f"mode_{name}",
+                              type="primary" if selected else "secondary", on_click=None if selected else _go, args=(name,))
+            if examples:
+                with st.container(key="example_list"):
+                    _question_links(samples, "example")
+            else:
+                _ask(config, workspace, ecommerce=enabled)
+        with side:
+            with st.container(border=True, key="overview_panel"):
+                ui.overview(workspace, enabled)
+            with st.container(border=True, key="recent_panel"):
+                with st.container(horizontal=True, vertical_alignment="center", wrap=False):
+                    ui.title("最近提问" if history else "试试这些问题", "clock")
+                    st.button("查看全部", icon=":material/arrow_forward:", icon_position="right",
+                              key="see_all", type="tertiary", on_click=_go,
+                              args=("history" if history else "examples",))
+                _question_links(list(reversed(history))[:3] if history else samples[:3], "recent")
+                if 0 < len(history) < 3:
+                    st.caption("本次会话保留最近 6 轮，点击问题可回看结果。")
+    if not config.api_key:
+        st.caption("离线模式 · 电商技能、资料检索、数据体检和口径核对可用。自由生成 SQL 需要配置 DEEPSEEK_API_KEY。")
+
+
+def _render_result(config: Config, workspace: WorkspaceSummary) -> None:
+    response = st.session_state.get("universal_answer")
+    if not response or response.workspace_id != workspace.workspace_id:
+        _go("home")
+        st.rerun()
+    history = _conversation(workspace.workspace_id)
+    with st.container(horizontal=True, vertical_alignment="center", key="result_actions"):
+        st.button("返回工作台", icon=":material/arrow_back:", key="back_home", on_click=_go, args=("home",))
+        st.button(f"对话记忆 · {len(history)} 轮", icon=":material/history:", key="result_history",
+                  on_click=_go, args=("history",))
+    with st.container(border=True, key="result_heading"):
+        ui.title(st.session_state.get("result_question", "分析结果"), "chart",
+                 f"{workspace.name} · 本次分析耗时 {response.elapsed_ms / 1000:.2f} 秒")
+        if response.analysis and response.analysis.kind in {"trend", "attribution", "contribution"}:
+            ui.key_numbers(response.analysis.metrics)
+    _render_answer(config, response)
+    with st.container(border=True, key="followup_panel"):
+        ui.title("继续追问", "robot")
+        if history and history[-1].get("response") is not response:
+            st.caption("正在回看历史回答。追问将使用该工作区最近的对话。")
+        _ask(config, workspace, followup=True)
 
 
 def _render_history(workspace: WorkspaceSummary) -> None:
     history = _conversation(workspace.workspace_id)
-    if not history:
-        return
-    with st.expander(f"对话记忆（{len(history)} 轮，追问会用到）"):
-        for turn in history[-MAX_TURNS:]:
-            st.markdown(f"**问：**{turn['question']}")
-            st.caption(f"答：{turn['answer'][:160]}")
-        if st.button("清空对话记忆", key="clear_history"):
-            _save_conversation(workspace.workspace_id, [])
-            st.session_state.pop("universal_answer", None)
-            st.rerun()
+    with st.container(border=True, key="history_panel"):
+        ui.title("最近提问", "clock", "本次会话保留最近 6 轮。打开已有结果不会重新执行查询。")
+        _question_links(list(reversed(history)), "history")
+        with st.container(horizontal=True):
+            st.button("返回工作台", key="history_back", on_click=_go, args=("home",))
+            st.button("清空对话记忆", key="clear_history", on_click=_clear_history, args=(workspace.workspace_id,))
 
 
 def _render_memory_panel(workspace: WorkspaceSummary) -> None:
@@ -402,10 +618,10 @@ def _render_memory_panel(workspace: WorkspaceSummary) -> None:
             origin = "人工" if metric.source == "user" else "自动"
             st.caption(f"{metric.describe()} · {origin} · v{metric.version}")
     else:
-        st.caption("还没有记住的口径。问一次带指标的问题，之后会固定复用同一个算法。")
+        st.caption("还没有保存的口径。通用取数可自动记录简单聚合，电商技能的默认口径可通过「口径核对」查看。")
 
     last = st.session_state.get("universal_answer")
-    suggested = extract_filter(getattr(last, "sql", "") or "") if last is not None else ""
+    suggested = extract_filter(last.sql) if last and last.workspace_id == workspace.workspace_id else ""
     if suggested:
         st.caption(f"上次查询带了过滤：{suggested}（想固定就填到下面）")
 
@@ -455,21 +671,21 @@ def _render_health(workspace: WorkspaceSummary) -> None:
     except Exception as exc:  # 剖析数据损坏也不能让工作台无法显示
         st.caption(f"体检暂时不可用：{exc}")
         return
-    with st.expander(f"数据体检 · {report.headline()}"):
+    with st.expander(report.headline(), expanded=True):
         problems = [issue for issue in report.issues if issue.severity == "warn"]
-        for issue in problems[:8]:
+        for issue in problems:
             st.caption(f"⚠ {issue.table}：{issue.message}")
         notes = [issue for issue in report.issues if issue.severity == "info"]
-        for issue in notes[:4]:
+        for issue in notes:
             st.caption(f"· {issue.table}：{issue.message}")
         if report.coverage:
             st.caption("时间覆盖：")
-            for line in report.coverage[:4]:
+            for line in report.coverage:
                 st.caption(f"- {line}")
         if report.joins:
-            st.caption("可关联：" + report.joins[0])
-            if len(report.joins) > 1:
-                st.caption(f"（另有 {len(report.joins) - 1} 条关联线索）")
+            st.markdown("**关联线索**")
+            for hint in report.joins:
+                st.caption(hint)
         if report.suggestions:
             st.markdown("**建议口径**")
             for index, suggestion in enumerate(report.suggestions):
@@ -487,17 +703,42 @@ def _render_health(workspace: WorkspaceSummary) -> None:
 
 
 def render_universal_workspace(config: Config) -> None:
-    st.header("通用多智能体分析台")
-    st.caption("上传任意业务数据，由 Supervisor 调度取数、分析与文档检索三个专员，输出带依据的结论。")
-    notices = st.session_state.pop("universal_notices", None)
-    if notices:
-        for notice in notices:
-            st.warning(notice)
-    summaries = list_workspaces(config.workspace_dir)
-    workspace = _render_sidebar(config, summaries)
-    if workspace is None:
-        st.info("左侧还没有工作区。点「＋ 新建工作区」上传表格或文档，命名后创建。")
-        return
-    _render_workspace_header(workspace)
-    _render_health(workspace)
-    _render_ask(config, workspace)
+    """以会话状态切换视图，工作区是所有页面共享的数据边界。"""
+    workspace = _navigation(config, list_workspaces(config.workspace_dir))
+    for notice in st.session_state.pop("universal_notices", []):
+        st.warning(notice)
+    page = st.session_state.bi_page
+    if page == "tools":
+        _render_mcp_tools()
+    elif workspace is None or page == "upload":
+        if not workspace:
+            ui.welcome()
+            st.info("还没有工作区。请上传表格或文档，创建第一个工作区。")
+        else:
+            st.button("返回工作台", key="upload_back", icon=":material/arrow_back:", on_click=_go, args=("home",))
+        with st.container(border=True, key="upload_panel"):
+            ui.title("新建工作区", "stack", "文件将导入独立工作区，保留已有工作区的数据。")
+            _render_create_form(config)
+    elif page == "manage":
+        st.button("新建工作区", key="universal_new_toggle", type="primary", icon=":material/add:",
+                  on_click=_go, args=("upload",))
+        _render_workspace_actions(config, workspace)
+    elif page == "metrics":
+        with st.container(border=True, key="metrics_card"):
+            ui.title("指标口径", "stack", "人工定义优先，口径只在当前工作区生效。")
+            if workspace.table_count:
+                _render_ecommerce(workspace)
+            _render_memory_panel(workspace)
+    elif page == "health":
+        with st.container(border=True, key="health_card"):
+            ui.title("数据体检", "chart", workspace.describe())
+            _render_health(workspace)
+        with st.container(border=True, key="fields_card"):
+            ui.title("字段画像", "stack")
+            _render_tables(workspace)
+    elif page == "history":
+        _render_history(workspace)
+    elif page == "result":
+        _render_result(config, workspace)
+    else:
+        _render_home(config, workspace, examples=page == "examples")

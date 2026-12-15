@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from bi_agent.agents.supervisor import run_assistant
 from bi_agent.config import Config
+from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.rag.vector_store import release_clients
 from bi_agent.workspaces import create_workspace
 
@@ -86,3 +88,30 @@ def hr_workspace(workspace_config):
     build = create_workspace(files, workspace_config)
     yield workspace_config, build
     release_clients()
+
+
+@pytest.fixture
+def shop(csv_dir, workspace_config):
+    files = [(path.name, path.read_bytes()) for path in sorted(csv_dir.glob("*.csv"))]
+    build = create_workspace(files, workspace_config, index=False)
+    return build.workspace, workspace_config
+
+
+
+@pytest.fixture
+def ask_shop(shop, monkeypatch):
+    """走真实主管和两个专员，不从本机发现外部工具。"""
+    workspace, config = shop
+    monkeypatch.setattr("bi_agent.agents.supervisor.available_tools", lambda: [])
+
+    def ask(question, model=None, **kwargs):
+        return run_assistant(question, model=model, workspace=workspace, workspace_dir=config.workspace_dir,
+                             trace_id="shop", trace_path=config.trace_path, **kwargs)
+
+    return ask
+
+
+@pytest.fixture
+def shop_tables(shop):
+    return {Path(t.source).stem.removeprefix("olist_").removesuffix("_dataset"): t.table_name
+            for t in read_profiles(shop[0].db_path)}

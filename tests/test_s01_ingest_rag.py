@@ -273,6 +273,18 @@ def test_retrieval_survives_a_missing_index(tmp_path):
     assert context.docs
 
 
+def test_workspaces_are_listed_newest_first(tmp_path):
+    """侧栏按创建时间倒序，新建的工作区要出现在最前面。"""
+    from bi_agent.workspaces import list_workspaces
+
+    config = make_config(tmp_path)
+    first = create_workspace([("employees.csv", EMPLOYEES)], config, workspace_id="older-one")
+    second = create_workspace([("departments.csv", DEPARTMENTS)], config, workspace_id="newer-one")
+    listed = [item.workspace_id for item in list_workspaces(config.workspace_dir)]
+    assert listed == ["newer-one", "older-one"]
+    assert second.workspace.created_at >= first.workspace.created_at
+
+
 def test_workspace_rebuild_replaces_previous_snapshot(tmp_path):
     config = make_config(tmp_path)
     first = create_workspace([("employees.csv", EMPLOYEES)], config, workspace_id="hr")

@@ -41,6 +41,117 @@ def table_with(build, column):
     raise AssertionError(f"no table with {column}")
 
 
+TREND_QUESTION = "2017年8月至2018年1月的销售额趋势，为什么会出现这样的趋势，接下来该如何进行改善"
+
+
+@pytest.fixture
+def sales_workspace(workspace_config):
+    from bi_agent.workspaces import create_workspace
+
+    csv = (
+        "month,category,amount,order_id\n"
+        "2017-08,A,100.0,o1\n2017-09,A,110.0,o2\n2017-10,B,120.0,o3\n"
+        "2017-11,A,110.0,o4\n2017-11,B,110.0,o5\n2017-12,B,130.0,o6\n2018-01,A,170.0,o7\n"
+    )
+    build = create_workspace([("sales.csv", csv.encode())], workspace_config, index=False)
+    return dict(workspace=build.workspace, workspace_dir=workspace_config.workspace_dir)
+
+
+MONTHLY = ("SELECT month, SUM(amount) AS sales, COUNT(DISTINCT order_id) AS order_count "
+           "FROM t1_sales GROUP BY month ORDER BY month")
+BY_CATEGORY = "SELECT category, month, SUM(amount) AS sales FROM t1_sales GROUP BY category, month"
+
+
+@pytest.mark.parametrize("intent", ["advise", "analysis", "query"])
+def test_overall_sales_trend_keeps_months_and_explains_the_drop(sales_workspace, intent):
+    model = RoutedModel(
+        plan={"intent": intent, "question": "按品类分析销售额变化原因"},
+        sql={"sql": MONTHLY},
+    )
+    response = run_assistant(TREND_QUESTION, model=model, **sales_workspace)
+    assert model.roles == ["supervisor", "sql"]
+    assert "GROUPING OVERRIDE" not in model.prompts[1]
+    assert "2017年8月至2018年1月" in model.prompts[1]
+    assert response.status == "ok" and response.analysis.kind == "trend"
+    line = response.analysis.chart_spec["data"][0]
+    assert line["mode"] == "lines+markers"
+    assert list(line["x"]) == ["2017-08", "2017-09", "2017-10", "2017-11", "2017-12", "2018-01"]
+    assert list(line["y"]) == [100, 110, 120, 220, 130, 170]
+    assert response.rows.row_count == 6 and response.sql == MONTHLY
+    assert "2017-12" in response.answer and "订单量" in response.answer and "客单价" in response.answer
+    assert "-110.00" in response.answer and "+20.00" in response.answer
+    assert "回升了 40" in response.answer
+    assert "建议" in response.answer and "库存" not in response.answer
+    assert "品类" not in response.answer
+
+
+def test_grouped_sql_is_corrected_before_showing_a_sales_trend(sales_workspace):
+    class Misgrouped(RoutedModel):
+        def complete(self, prompt):
+            self.sql = {"sql": MONTHLY if "Previous SQL:" in prompt else BY_CATEGORY}
+            return super().complete(prompt)
+
+    model = Misgrouped(plan={"intent": "analysis"})
+    response = run_assistant(TREND_QUESTION, model=model, **sales_workspace)
+    assert model.roles == ["supervisor", "sql", "sql"]
+    assert response.analysis.kind == "trend" and response.sql == MONTHLY
+
+
+def test_explicit_category_contributions_still_use_attribution(sales_workspace):
+    model = RoutedModel(plan={"intent": "analysis"}, sql={"sql": BY_CATEGORY})
+    response = run_assistant("哪些品类对销售额趋势变化贡献最大？", model=model, **sales_workspace)
+    assert "GROUPING OVERRIDE" in model.prompts[1]
+    assert response.analysis.kind == "attribution"
+
+
+def test_followup_attribution_keeps_both_queries_and_displays_matching_rows(sales_workspace):
+    class TwoQueries(RoutedModel):
+        def complete(self, prompt):
+            self.sql = {"sql": BY_CATEGORY if "sql" in self.roles else MONTHLY}
+            return super().complete(prompt)
+
+    model = TwoQueries(plan={"intent": "analysis"})
+    response = run_assistant("哪些品类对销售额趋势变化贡献最大？", model=model, **sales_workspace)
+    assert response.status == "ok" and response.analysis.kind == "attribution"
+    assert response.rows.sql == response.sql == BY_CATEGORY
+    assert response.rows.columns == ("category", "month", "sales")
+    assert response.trend_rows.sql == MONTHLY and response.trend_rows.row_count == 6
+    assert "Confirmed metric definitions" in model.prompts[-1]
+    assert response.analysis.chart_spec["layout"]["yaxis"]["zeroline"]
+
+
+def test_sales_trend_without_order_counts_does_not_invent_causes(sales_workspace):
+    model = RoutedModel(plan={"intent": "advise"}, sql={"sql": MONTHLY.replace(
+        ", COUNT(DISTINCT order_id) AS order_count", "")})
+    response = run_assistant(TREND_QUESTION, model=model, **sales_workspace)
+    assert response.analysis.kind == "trend"
+    assert "无法" in response.answer and "建议" in response.answer
+    assert "运营手册" not in response.answer
+
+
+def test_failed_sales_trend_does_not_fall_back_to_advice_cards(sales_workspace):
+    model = RoutedModel(plan={"intent": "advise"}, sql={"sql": BY_CATEGORY})
+    response = run_assistant(TREND_QUESTION, model=model, **sales_workspace)
+    assert response.status == "error" and response.analysis is None
+    assert "月份" in response.answer and "运营手册" not in response.answer
+
+
+def test_simple_sales_trend_needs_no_cause_or_suggestions(sales_workspace):
+    model = RoutedModel(plan={"intent": "analysis"}, sql={"sql": MONTHLY})
+    response = run_assistant("按月展示销售额趋势", model=model, **sales_workspace)
+    assert response.analysis.chart_spec["layout"]["title"]["text"] == "销售额趋势"
+    assert "建议" not in response.answer and "客单价" not in response.answer
+    assert model.roles == ["supervisor", "sql"]
+
+
+def test_sales_trend_does_not_compare_across_missing_months(sales_workspace):
+    sql = MONTHLY.replace("GROUP BY", "WHERE month IN ('2017-08', '2018-01') GROUP BY")
+    model = RoutedModel(plan={"intent": "analysis"}, sql={"sql": sql})
+    response = run_assistant(TREND_QUESTION, model=model, **sales_workspace)
+    assert "缺少连续月份" in response.answer
+    assert "最大回落" not in response.answer
+
+
 @pytest.mark.parametrize(
     "question,intent",
     [
@@ -310,6 +421,7 @@ def test_a_range_question_names_the_whole_range(hr_workspace):
 
     assert _question_period("2017年8月至2018年1月的销售额合计是多少") == "2017 年 8 月 至 2018 年 1 月"
     assert _question_period("2017-08 到 2018-01 的合计") == "2017-08 至 2018-01"
+    assert _question_period("2018年2月至4月的订单量") == "2018 年 2 月 至 2018 年 4 月"
     assert _question_period("2018年1月的销售额") == "2018 年 1 月"
 
     config, build = hr_workspace

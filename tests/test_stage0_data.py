@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from bi_agent.data import load_olist_to_sqlite
+from scripts.init_db import load_olist_to_sqlite
 from bi_agent.models import FakeModel, load_config
 
 

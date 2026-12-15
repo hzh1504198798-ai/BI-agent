@@ -21,7 +21,7 @@ def _improvement(before, after):
 
 
 def compare_runs(baseline, candidate):
-    for name in ("snapshot_hashes", "split", "backend", "model", "model_settings"):
+    for name in ("snapshot_hashes", "protocol", "split", "backend", "model", "model_settings"):
         if baseline.get(name) != candidate.get(name):
             raise ValueError(f"Runs differ in {name}.")
     prior = baseline["cases"]

@@ -267,9 +267,7 @@ MEASURE_LABELS = {
 def measure_label(value_col: str) -> str:
     """把模型起的 SQL 别名翻译成中文报表里能看的指标名。
 
-    与 `metrics.metric_catalog` 的区别（两者刻意不合并）：那边是电商 BI 的
-    预置指标目录，指标和维度都写死；这里只是"列名 → 可读名"的翻译，配合
-    `memory.py` 冻结的口径工作，因此任何数据集都能用，不依赖预设词表。
+    通用展示层只翻译列名，电商技能另从 metrics.metric_catalog 获取业务定义。
 
     参数：
         value_col: 结果列名，例如 sales、total_amount。
@@ -437,6 +435,29 @@ def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: 
         f"覆盖 {first['label']} 至 {last['label']} 共 {len(points)} 个周期，累计 {fmt(total)}。",
         f"最高为 {highest['label']}（{fmt(highest['value'])}），最低为 {lowest['label']}（{fmt(lowest['value'])}）。",
     ]
+    measure = measure_label(value_col)
+    if measure == "客单价":
+        lines[0] = f"覆盖 {first['label']} 至 {last['label']} 共 {len(points)} 个周期，客单价按月计算。"
+    if measure in {"金额", "合计", "数值", "价格"} and "销售额" in question:
+        measure = "销售额"
+    if len(points) > 2 and measure == "销售额":
+        # 把连续同向变化合成一段，避免只报首末值而掩盖中间的转折。
+        phases = []
+        for previous, point in zip(points, points[1:]):
+            if shift_month(previous["label"], 1) != point["label"]:
+                lines.insert(0, "部分月份没有数据，以下变化按实际有记录的月份比较。")
+                break
+            direction = "上涨" if point["delta"] > 0 else "回落" if point["delta"] < 0 else "持平"
+            if phases and phases[-1][0] == direction:
+                phases[-1] = (direction, point["label"])
+            else:
+                phases.append((direction, point["label"]))
+        else:
+            if len(phases) <= 4:
+                movement = "，".join(f"{direction}至 {month}" for direction, month in phases)
+                lines.insert(0, f"销售额从 {first['label']} 起{movement}。")
+            else:
+                lines.insert(0, "销售额在这段时间内多次改变走势。")
     if len(points) == 2:
         lines.append(
             f"{last['label']} 较 {first['label']} 变化 {fmt(overall['delta'])}（{fmt_percent(overall['percent'])}）。"
@@ -469,7 +490,7 @@ def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: 
         columns=("周期", "结果", "变化", label),
         rows=rows,
         metrics={
-            "合计": fmt(total),
+            **({} if measure == "客单价" else {"合计": fmt(total)}),
             "最高": f"{highest['label']} · {fmt(highest['value'])}",
             "最低": f"{lowest['label']} · {fmt(lowest['value'])}",
             "首末变化": fmt_percent(overall["percent"]),
@@ -478,8 +499,8 @@ def _trend_bundle(frame: pd.DataFrame, time_col: str, value_col: str, question: 
         chart_kind="line",
         chart_labels=tuple(point["label"] for point in points),
         chart_values=tuple(point["value"] for point in points),
-        chart_title=f"{measure_label(value_col)}趋势",
-        measure=measure_label(value_col),
+        chart_title=f"{measure}趋势",
+        measure=measure,
     )
 
 
@@ -732,6 +753,7 @@ def generate_plotly_chart(chart_kind: str, labels, values, *, title: str = "") -
         )
         figure.update_xaxes(tickangle=0 if len(labels) <= 12 else -30)
         _style(figure, 280)
+        figure.update_yaxes(rangemode="tozero", zeroline=True, zerolinecolor=MUTED)
     else:
         return None
     figure.update_layout(title=dict(text=title))

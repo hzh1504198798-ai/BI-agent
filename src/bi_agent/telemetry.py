@@ -9,6 +9,13 @@ logger = logging.getLogger(__name__)
 
 STEP_LABELS = {
     "supervisor_classify": "意图识别",
+    "skill_ecommerce": "电商分析技能",
+    "skill_health": "数据体检",
+    "skill_metrics": "口径核对",
+    "supervisor_memory": "指标记忆",
+    "supervisor_attribute": "分组归因",
+    "supervisor_grounding": "字段可用性检查",
+    "skill_mcp": "外部工具调用",
     "supervisor_documents": "文档检索与归纳",
     "sql_retrieve": "表结构与资料召回",
     "sql_generate": "生成只读 SQL",

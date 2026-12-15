@@ -52,7 +52,6 @@ def _prepare(monkeypatch, tmp_path):
 def test_upload_build_ask_and_read_evidence(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     assert not app.exception
 
     app.file_uploader(key="universal_files").set_value(
@@ -61,9 +60,8 @@ def test_upload_build_ask_and_read_evidence(monkeypatch, tmp_path):
     app.button(key="build_universal").click().run()
     assert not app.exception
 
-    captions = " ".join(item.value for item in app.caption)
-    assert "1 张表" in captions or "1 张表" in captions
-    assert app.radio(key="universal_active").value
+    assert any("数据表" in item.value and "<strong>1</strong>" in item.value for item in app.html)
+    assert app.selectbox(key="universal_active").value
 
     app.text_area(key="universal_question").set_value("各品类的销售额分别是多少？")
     app.button(key="ask_universal").click()
@@ -92,7 +90,6 @@ def test_document_question_returns_citations_without_sql(monkeypatch, tmp_path):
     monkeypatch.setattr("bi_agent.models.DeepSeekModel", DocStub)
     monkeypatch.setattr("bi_agent.universal_ui.DeepSeekModel", DocStub)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     app.file_uploader(key="universal_files").set_value(
         [("orders.csv", ORDERS, "text/csv"), ("policy.md", POLICY, "text/markdown")]
     ).run()
@@ -109,12 +106,16 @@ def test_document_question_returns_citations_without_sql(monkeypatch, tmp_path):
 def test_workspace_can_be_deleted(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     app.file_uploader(key="universal_files").set_value([("orders.csv", ORDERS, "text/csv")]).run()
     app.button(key="build_universal").click().run()
-    assert (tmp_path / "workspaces").iterdir()
+    app.button(key="nav_manage").click().run()
+    assert any((tmp_path / "workspaces").iterdir())
 
     app.button(key="delete_workspace").click().run()
+    app.button(key="cancel_workspace_delete").click().run()
+    assert app.selectbox(key="universal_active").value
+    app.button(key="delete_workspace").click().run()
+    app.button(key="confirm_workspace_delete").click().run()
     assert not app.exception
     assert any("还没有工作区" in item.value for item in app.info)
 
@@ -123,7 +124,6 @@ def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
     """一次选中多个文件，应当为每个文件建一张表。"""
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
 
     app.file_uploader(key="universal_files").set_value(
         [
@@ -134,6 +134,7 @@ def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
     app.button(key="build_universal").click().run()
 
     assert not app.exception
+    app.button(key="nav_manage").click().run()
     captions = " ".join(item.value for item in app.caption)
     assert "2 张表" in captions
     assert "customers.csv" in captions
@@ -143,7 +144,6 @@ def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
     """选择文件夹时保留相对路径，并导入所有受支持的文件。"""
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     app.radio(key="universal_upload_mode").set_value("选择整个文件夹").run()
 
     folder = app.file_uploader(key="universal_folder")
@@ -158,6 +158,7 @@ def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
     app.button(key="build_universal").click().run()
 
     assert not app.exception
+    app.button(key="nav_manage").click().run()
     captions = " ".join(item.value for item in app.caption)
     assert "2 张表" in captions
     assert "资料/预算/成本.csv" in captions
@@ -167,16 +168,16 @@ def test_folder_upload_builds_a_workspace(monkeypatch, tmp_path):
 def test_workspace_uses_the_typed_name_and_can_be_renamed(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     app.file_uploader(key="universal_files").set_value([("orders.csv", ORDERS, "text/csv")]).run()
     app.text_input(key="universal_new_name").set_value("华东销售数据").run()
     app.button(key="build_universal").click().run()
 
     assert not app.exception
+    app.button(key="nav_manage").click().run()
     headings = " ".join(item.value for item in app.markdown)
     assert "华东销售数据" in headings
     # 内部编号保持路径安全，因此单独展示。
-    workspace_id = app.radio(key="universal_active").value
+    workspace_id = app.selectbox(key="universal_active").value
     assert workspace_id != "华东销售数据"
 
     app.text_input(key=f"rename_{workspace_id}").set_value("2024 年销售").run()
@@ -189,7 +190,6 @@ def test_workspace_uses_the_typed_name_and_can_be_renamed(monkeypatch, tmp_path)
 def test_first_visit_explains_how_to_start(monkeypatch, tmp_path):
     _prepare(monkeypatch, tmp_path)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
-    app.radio(key="bi_workspace_mode").set_value("通用多智能体").run()
     assert not app.exception
     assert any("还没有工作区" in item.value for item in app.info)
 
@@ -214,3 +214,30 @@ def test_trace_summary_survives_a_missing_file(tmp_path):
     summary = export_trace_summary(tmp_path / "missing.jsonl", "nope")
     assert summary["events"] == 0
     assert summary["steps"] == []
+
+
+def test_evidence_tracks_both_queries_and_does_not_mark_failed_sql_as_valid(monkeypatch, tmp_path):
+    _prepare(monkeypatch, tmp_path)
+    first = "SELECT substr(order_date,1,7) AS month, SUM(amount) AS sales FROM t1_orders GROUP BY 1"
+    second = "SELECT category, substr(order_date,1,7) AS month, SUM(amount) AS sales FROM t1_orders GROUP BY 1,2"
+    scripted = iter([first, second])
+
+    class TwoQueries(RoutedStub):
+        def complete(self, prompt):
+            if prompt.startswith("You are the supervisor"):
+                return ModelResponse({"intent": "analysis"})
+            return ModelResponse({"sql": next(scripted, "SELECT missing FROM t1_orders")})
+
+    monkeypatch.setattr("bi_agent.universal_ui.DeepSeekModel", TwoQueries)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
+    app.file_uploader(key="universal_files").set_value([("orders.csv", ORDERS, "text/csv")]).run()
+    app.button(key="build_universal").click().run()
+    app.text_area(key="universal_question").set_value("哪些品类对销售额变化贡献最大？")
+    app.button(key="ask_universal").click().run()
+    assert not app.exception
+    assert [item.value for item in app.code] == [second, first]
+    assert list(app.tabs[1].dataframe[0].value.columns) == ["category", "month", "sales"]
+    app.text_area(key="universal_question").set_value("总金额是多少？")
+    app.button(key="ask_universal").click().run()
+    assert not app.exception and app.error
+    assert not any("只读校验通过" in item.value for item in app.html)

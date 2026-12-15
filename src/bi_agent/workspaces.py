@@ -42,6 +42,7 @@ class WorkspaceSummary:
     index_status: str = ""
     index_chunks: dict = field(default_factory=dict)
     display_name: str = ""
+    ecommerce: dict = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -128,10 +129,29 @@ def summarise_workspace(workspace_dir: Path, workspace_id: str) -> WorkspaceSumm
         index_status=str(meta.get("index_status", "")),
         index_chunks=meta.get("index_chunks", {}) or {},
         display_name=str(meta.get("display_name", "") or ""),
+        ecommerce=meta.get("ecommerce") or {},
     )
 
 
+def save_ecommerce_mapping(workspace: WorkspaceSummary, mapping: dict) -> None:
+    """只更新当前工作区的技能配置，保留业务表和指标记忆。"""
+    if not workspace.db_path.is_file():
+        raise FileNotFoundError("当前工作区已不存在。")
+    _write_meta(workspace.db_path, {"ecommerce": mapping})
+
+
 def list_workspaces(workspace_dir: Path) -> list[WorkspaceSummary]:
+    """列出全部工作区，**最近创建的排在前面**。
+
+    排序按 ``created_at`` 倒序（聊天产品里"最新的在最上面"的习惯），
+    时间相同时用编号兜底，保证同一份目录得到同一份顺序。
+    没有元数据的老工作区 ``created_at`` 为空字符串，会自然落到末尾。
+
+    参数：
+        workspace_dir: 工作区根目录。
+    返回：
+        WorkspaceSummary 列表；目录不存在时返回空列表。
+    """
     root = Path(workspace_dir)
     if not root.is_dir():
         return []
@@ -142,6 +162,8 @@ def list_workspaces(workspace_dir: Path) -> list[WorkspaceSummary]:
         summary = summarise_workspace(root, entry.name)
         if summary is not None:
             summaries.append(summary)
+    # 创建时间倒序；时间相同（同一秒内建了两个）时用编号倒序兜底，避免顺序忽左忽右
+    summaries.sort(key=lambda item: (item.created_at, item.workspace_id), reverse=True)
     return summaries
 
 
@@ -247,7 +269,7 @@ def create_workspace(
             index_status = "failed"
 
     row_total = sum(profile.row_count for profile in result.tables)
-    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     _write_meta(
         workspace_db(workspace_dir, workspace_id),
         {

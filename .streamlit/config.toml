@@ -4,4 +4,9 @@
 maxUploadSize = 250
 
 [theme]
-primaryColor = "#3456d4"
+base = "light"
+primaryColor = "#6051e6"
+textColor = "#192144"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f5ff"
+baseRadius = "0.75rem"
