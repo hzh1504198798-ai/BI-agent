@@ -1,6 +1,7 @@
 from decimal import Decimal
 
-from bi_agent.analysis import compare_periods, decompose_order_value, rank_dimension_contributions
+from bi_agent.analysis import compare_periods, decompose_order_value
+from bi_agent.tools.analytics import compare_contributions
 
 
 def test_sales_change_and_order_value_contributions():
@@ -15,10 +16,10 @@ def test_sales_change_and_order_value_contributions():
 
 
 def test_dimension_sums_reconcile_with_missing_groups():
-    rows = rank_dimension_contributions({"SP": 7000, "RJ": 3000}, {"SP": 5000, "MG": 3500})
-    assert rows == [
+    rows = compare_contributions({"SP": 7000, "RJ": 3000}, {"SP": 5000, "MG": 3500})
+    assert [{"label": row["label"], "delta_cents": row["delta"]} for row in rows] == [
         {"label": "RJ", "delta_cents": -3000},
         {"label": "SP", "delta_cents": -2000},
         {"label": "MG", "delta_cents": 3500},
     ]
-    assert sum(row["delta_cents"] for row in rows) == -1500
+    assert sum(row["delta"] for row in rows) == -1500

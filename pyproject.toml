@@ -5,9 +5,24 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "olist-bi-agent"
 version = "0.1.0"
-description = "Read-only BI analyst for the Olist public dataset"
+description = "Workspace-based multi-agent BI analysis with ecommerce skills"
 requires-python = ">=3.12"
-dependencies = ["altair>=5,<7", "defusedxml>=0.7,<1", "langgraph>=1,<2", "matplotlib>=3.8,<4", "openai>=1.40,<3", "openpyxl>=3.1.5,<4", "pydantic>=2.7,<3", "pypdf>=6.21.4,<7", "python-dotenv>=0.21,<2", "sqlglot>=30,<31", "streamlit>=1.57,<2"]
+dependencies = [
+    "chromadb>=1.5,<2",
+    "defusedxml>=0.7,<1",
+    "langgraph>=1,<2",
+    "mcp>=2.3,<3",
+    "openai>=1.40,<3",
+    "openpyxl>=3.1.5,<4",
+    "pandas>=2.2,<4",
+    "plotly>=6,<8",
+    "pydantic>=2.7,<3",
+    "pypdf>=6.21.4,<7",
+    "python-dotenv>=0.21,<2",
+    "sqlalchemy>=2,<3",
+    "sqlglot>=30,<31",
+    "streamlit>=1.57,<2",
+]
 
 [project.scripts]
 bi-agent = "bi_agent.cli:main"
@@ -19,7 +34,7 @@ dev = ["pytest>=7.4,<10"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-bi_agent = ["knowledge/*.json"]
+bi_agent = ["knowledge/*.json", "ui_assets/*.svg"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

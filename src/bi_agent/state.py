@@ -1,28 +1,4 @@
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Literal
-
-from pydantic import BaseModel, Field, field_validator
-
-
-class QueryPlan(BaseModel):
-    intent: Literal["query", "compare", "overview", "explain", "advise", "clarify", "reject"]
-    metric: Literal["sales", "orders", "aov", "payments"] | None = None
-    start_month: str | None = None
-    end_month: str | None = None
-    dimension: Literal["total", "month", "state", "category"] = "total"
-    state: str | None = Field(default=None, min_length=1, max_length=80)
-    limit: int = Field(default=20, ge=1, le=100)
-    comparison: Literal["previous_month", "previous_year"] = "previous_month"
-
-    @field_validator("start_month", "end_month")
-    @classmethod
-    def validate_month(cls, value: str | None) -> str | None:
-        if value is not None:
-            parsed = date.fromisoformat(value + "-01")
-            if parsed.year < 1900 or parsed.year >= 9999 or len(value) != 7:
-                raise ValueError("Use a supported YYYY-MM month.")
-        return value
 
 
 def shift_month(month: str, delta: int) -> str:
@@ -38,23 +14,6 @@ class Evidence:
 
 
 @dataclass(frozen=True)
-class ReportRow:
-    label: str
-    value: str
-
-
-@dataclass(frozen=True)
-class MonthlyChange:
-    month: str
-    value: str
-    delta: str | None = None
-    percent: str | None = None
-    order_count: int | None = None
-    aov: str | None = None
-    factors: dict[str, str] | None = None
-
-
-@dataclass(frozen=True)
 class AdviceCard:
     id: str
     title: str
@@ -64,25 +23,160 @@ class AdviceCard:
     measure: str
 
 
-@dataclass
-class AgentResponse:
-    status: Literal["ok", "clarify", "no_data", "rejected", "error"]
-    message: str
-    trace_id: str
-    evidence: list[Evidence] = field(default_factory=list)
-    rows: list[ReportRow] = field(default_factory=list)
-    metric: str | None = None
-    period: tuple[str, str] | None = None
-    analysis: dict | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    monthly_changes: list[MonthlyChange] = field(default_factory=list)
-    scope_note: str | None = None
-    advice: list[AdviceCard] = field(default_factory=list)
-    sales_period_factors: dict[str, str] | None = None
-    is_explanation: bool = False
-    reference_trace_id: str | None = None
-    query_plan: dict | None = None
-    currency: str = "BRL"
-    source_type: str = "olist"
-    definition: str | None = None
+# --------------------------------------------------------------------------
+# 通用工作区的数据结构约定（数据接入、检索、多智能体状态）
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ColumnProfile:
+    """一张表里的一列，信息量足够用来规划 SQL。"""
+
+    name: str
+    declared_type: str              # 数据库里声明的类型：INTEGER｜REAL｜TEXT
+    logical_type: str               # 逻辑类型：integer（整数）｜number（数值）｜date（日期）｜identifier（标识）｜text（文本）
+    null_rate: float
+    distinct_count: int
+    samples: tuple[str, ...] = ()
+    minimum: str | None = None
+    maximum: str | None = None
+
+
+@dataclass(frozen=True)
+class TableProfile:
+    """工作区库里的一张已剖绘的表。"""
+
+    table_name: str
+    source: str
+    row_count: int
+    columns: tuple[ColumnProfile, ...]
+    original_name: str | None = None
+    join_hints: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class JoinHint:
+    """从同名列推断出的候选关联。"""
+
+    left_table: str
+    left_column: str
+    right_table: str
+    right_column: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class DocPassage:
+    """业务文档中可被检索的一段。"""
+
+    doc_id: str
+    source: str
+    location: str
+    text: str
+
+
+@dataclass(frozen=True)
+class RagTableHit:
+    table_name: str
+    source: str
+    score: float
+    profile: TableProfile | None = None
+
+
+@dataclass(frozen=True)
+class RagDocHit:
+    doc_id: str
+    source: str
+    location: str
+    text: str
+    score: float
+
+
+@dataclass(frozen=True)
+class RagContext:
+    """交给各智能体的检索结果（事实依据）。"""
+
+    tables: tuple[RagTableHit, ...] = ()
+    docs: tuple[RagDocHit, ...] = ()
+    embedder: str = "local"
+    degraded: bool = False
+    note: str | None = None
+
+    def table_names(self) -> list[str]:
+        return [hit.table_name for hit in self.tables]
+
+    def render(self, *, max_chars: int = 3000) -> str:
+        """压成可写进提示词的文本；同一输入必然得到同一输出，并按预算截断。"""
+        blocks: list[str] = []
+        if self.tables:
+            lines = ["匹配到的数据表："]
+            for hit in self.tables:
+                lines.extend(_render_table(hit))
+            blocks.append("\n".join(lines))
+        if self.docs:
+            lines = ["匹配到的业务文档："]
+            for hit in self.docs:
+                lines.append(f"[{hit.doc_id}] {hit.source} · {hit.location}")
+                lines.append(hit.text.strip())
+            blocks.append("\n".join(lines))
+        text = "\n\n".join(blocks)
+        if len(text) <= max_chars:
+            return text
+        return text[: max_chars - 20].rstrip() + "\n…（已截断）"
+
+
+def _render_table(hit: RagTableHit, *, max_columns: int = 24) -> list[str]:
+    profile = hit.profile
+    title = f"- {hit.table_name}（来源 {hit.source}"
+    if profile is not None:
+        title += f"，{profile.row_count:,} 行"
+    title += "）"
+    lines = [title]
+    if profile is None:
+        return lines
+    shown = profile.columns[:max_columns]
+    for column in shown:
+        detail = f"  · {column.name} {column.logical_type}"
+        if column.null_rate:
+            detail += f"，空值 {column.null_rate:.0%}"
+        if column.minimum is not None and column.maximum is not None:
+            detail += f"，范围 {column.minimum}~{column.maximum}"
+        if column.samples and column.logical_type in {"text", "identifier"}:
+            detail += "，样例 " + "、".join(str(value) for value in column.samples[:4])
+        lines.append(detail)
+    if len(profile.columns) > len(shown):
+        lines.append(f"  · …其余 {len(profile.columns) - len(shown)} 列")
+    for hint in profile.join_hints[:4]:
+        lines.append(f"  · 候选关联 {hint}")
+    return lines
+
+
+@dataclass(frozen=True)
+class QueryResult:
+    """一次只读查询的表格结果；行保持元组形式，不转成 DataFrame。"""
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple, ...]
+    row_count: int
+    sql: str = ""
+    params: tuple = ()
+    truncated: bool = False
+    elapsed_ms: int = 0
+
+    def as_dicts(self) -> list[dict]:
+        return [dict(zip(self.columns, row)) for row in self.rows]
+
+
+@dataclass(frozen=True)
+class AnalysisResult:
+    """分析子图的产出，含数字校验结果。"""
+
+    kind: str                                   # 结论形态：trend（趋势）｜attribution（归因）｜contribution（贡献）｜custom（自定义）｜table（表格）
+    summary: str
+    columns: tuple[str, ...] = ()
+    rows: tuple[tuple, ...] = ()
+    metrics: dict[str, str] = field(default_factory=dict)
+    verification: dict[str, bool] = field(default_factory=dict)
+    chart_spec: dict | None = None
+    route: str = "deterministic"                # 计算路径：deterministic（确定性统计）｜sandbox（受限代码执行）
+    measure: str = ""

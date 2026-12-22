@@ -15,11 +15,3 @@ def decompose_order_value(previous_sales: int, previous_count: int, current_sale
         "order_count": order_count,
         "order_value": Decimal(current_sales - previous_sales) - order_count,
     }
-
-
-def rank_dimension_contributions(previous: dict[str, int], current: dict[str, int]) -> list[dict]:
-    rows = [
-        {"label": name, "delta_cents": current.get(name, 0) - previous.get(name, 0)}
-        for name in previous.keys() | current.keys()
-    ]
-    return sorted(rows, key=lambda row: (row["delta_cents"], row["label"]))

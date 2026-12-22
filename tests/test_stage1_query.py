@@ -1,8 +1,6 @@
 import pytest
 
-from bi_agent.data import load_olist_to_sqlite
 from bi_agent.models import FakeModel
-from bi_agent.workflow import run_agent
 
 
 @pytest.mark.parametrize(
@@ -20,31 +18,42 @@ from bi_agent.workflow import run_agent
         ("sales", "month", "2017-02", None, [("2017-02", "110.00")]),
     ],
 )
-def test_query_matches_reference(csv_dir, tmp_path, metric, dimension, month, state, expected):
-    db = tmp_path / "fixture.db"
-    load_olist_to_sqlite(csv_dir, db)
-    model = FakeModel([{
-        "intent": "query", "metric": metric, "start_month": month, "end_month": month,
-        "dimension": dimension, "state": state,
-    }])
-    result = run_agent("查询 Olist 指标", model=model, db_path=db)
-    assert result.status == "ok", result.message
-    assert [(row.label, row.value) for row in result.rows] == expected
-    assert result.evidence[0].params[0].startswith(month)
+def test_query_matches_reference(ask_shop, shop_tables, metric, dimension, month, state, expected):
+    labels = {"sales": "销售额", "orders": "订单量", "aov": "客单价", "payments": "支付金额"}
+    question = f"{month}{labels[metric]}"
+    if dimension == "total" and not state:
+        result = ask_shop(question)
+        rows = [("全部", result.rows.rows[0][0])]
+    else:
+        # 按州、品类等自由分组走通用取数专员，预设模型响应，只对真实 SQL 结果断言。
+        label = {"state": "c.customer_state", "category": "COALESCE(NULLIF(p.product_category_name,''),'未知')",
+                 "month": "substr(o.order_purchase_timestamp,1,7)", "total": "'全部'"}[dimension]
+        measure = "COUNT(DISTINCT o.order_id)" if metric == "orders" else "SUM(i.price)"
+        sql = (f"SELECT {label} AS label, {measure} AS value FROM {shop_tables['orders']} o "
+               f"JOIN {shop_tables['order_items']} i ON o.order_id=i.order_id "
+               f"JOIN {shop_tables['customers']} c ON c.customer_id=o.customer_id "
+               f"JOIN {shop_tables['products']} p ON p.product_id=i.product_id "
+               "WHERE o.order_status='delivered' AND substr(o.order_purchase_timestamp,1,7)=?")
+        params = [month]
+        if state:
+            sql += " AND c.customer_state=?"
+            params.append(state)
+        sql += " GROUP BY 1 ORDER BY 2 DESC,1"
+        model = FakeModel([{"intent": "query"}, {"sql": sql, "params": params}])
+        result = ask_shop(f"{question} 按{state or dimension}统计", model)
+        assert result.status == "ok", result.answer
+        rows = result.rows.rows
+    assert result.status == "ok", result.answer
+    assert [(k, str(v) if metric == "orders" else f"{v:.2f}") for k, v in rows] == expected
+    assert result.rows.params[0].startswith(month)
 
 
-def test_missing_business_scope_prompts_for_clarification(csv_dir, tmp_path):
-    db = tmp_path / "fixture.db"
-    load_olist_to_sqlite(csv_dir, db)
-    model = FakeModel([{"intent": "query", "metric": "sales"}])
-    result = run_agent("销售额怎么样？", model=model, db_path=db)
-    assert result.status == "clarify"
-    assert not result.evidence
+def test_missing_business_scope_prompts_for_clarification(ask_shop):
+    result = ask_shop("销售额怎么样？", FakeModel([{"intent": "clarify"}]))
+    assert result.status == "clarify" and not result.sql
 
 
-def test_incomplete_historical_period_returns_no_data(csv_dir, tmp_path):
-    db = tmp_path / "fixture.db"
-    load_olist_to_sqlite(csv_dir, db)
-    model = FakeModel([{"intent": "query", "metric": "sales", "start_month": "2017-03"}])
-    result = run_agent("看 2017 年 3 月销售额", model=model, db_path=db)
-    assert result.status == "no_data"
+def test_missing_historical_period_does_not_invent_sales(ask_shop):
+    result = ask_shop("2026年3月销售额")
+    assert result.status == "clarify" and result.rows.rows == ((None,),)
+    assert "缺少" in result.answer

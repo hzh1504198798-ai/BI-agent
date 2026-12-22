@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 180" fill="none">
+  <defs>
+    <linearGradient id="plate" x2="1" y2=".3">
+      <stop stop-color="#fff"/><stop offset=".35" stop-color="#eeeaff"/>
+      <stop offset=".65" stop-color="#8c85fd"/><stop offset="1" stop-color="#e7edff"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="1" y2="0">
+      <stop stop-color="#abacff"/><stop offset=".46" stop-color="#6454eb"/>
+      <stop offset=".6" stop-color="#7e8eff"/><stop offset="1" stop-color="#6389ff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="white" stop-opacity=".84"/><stop offset=".6" stop-color="#b5c9ff" stop-opacity=".54"/>
+      <stop offset="1" stop-color="#ebeaff" stop-opacity=".85"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".8" y2=".85">
+      <stop stop-color="#b7baff"/><stop offset=".44" stop-color="#7865fa"/><stop offset="1" stop-color="#527dff"/>
+    </linearGradient>
+    <linearGradient id="orbit"><stop stop-color="#8879f9"/><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#fff"/></linearGradient>
+    <radialGradient id="ball" cx=".3" cy=".2" r=".83"><stop stop-color="#fff"/><stop offset=".55" stop-color="#849aff"/><stop offset="1" stop-color="#6656ed"/></radialGradient>
+    <filter id="shadow" x="-50%" y="-60%" width="220%" height="245%">
+      <feDropShadow dx="2" dy="9" stdDeviation="7" flood-color="#6558f5" flood-opacity=".36"/>
+    </filter>
+    <path id="base" d="M119 106 Q107 101 120 95 L207 60 Q219 55 232 60 L321 93 Q335 99 322 105 L235 142 Q222 148 209 143Z"/>
+    <path id="tile" d="M160 98 Q153 95 161 91 L211 71 Q220 67 229 71 L281 90 Q290 94 282 98 L230 120 Q222 123 213 120Z"/>
+    <path id="dot" d="M0 0h.01" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  </defs>
+  <ellipse cx="215" cy="101" rx="189" ry="59" transform="rotate(-5 215 101)" stroke="url(#orbit)" stroke-width="1.5"/>
+  <ellipse cx="224" cy="143" rx="142" ry="18" fill="#747aff" opacity=".09"/>
+  <g filter="url(#shadow)">
+    <use href="#base" y="28" fill="#8389fc" opacity=".32"/>
+    <use href="#base" y="22" fill="url(#plate)"/>
+    <use href="#base" y="14" fill="url(#glass)" stroke="white" stroke-width="2"/>
+    <use href="#base" y="8" fill="url(#edge)"/>
+    <use href="#base" fill="url(#plate)" stroke="white" stroke-width="2"/>
+    <use href="#base" transform="translate(24 10) scale(.89)" fill="url(#glass)" stroke="#adb7fc" stroke-width="1.5"/>
+    <use href="#tile" y="10" fill="#6261dd"/>
+    <use href="#tile" y="7" fill="url(#edge)" stroke="#aaa9ff" stroke-width="3"/>
+    <use href="#tile" fill="url(#blue)" stroke="#fcfcff" stroke-width="2"/>
+    <path d="m193 94 39-7 6 2-15 17-7-3 4-4-11-4-9 2zm23-1 8 3 5-6zm26-2 7 3-28 14-7-3z" fill="#fff"/>
+  </g>
+  <g filter="url(#shadow)">
+    <g transform="translate(66 45) skewY(-21)">
+      <rect width="61" height="58" rx="9" fill="url(#glass)" stroke="#fff" stroke-width="1.6"/>
+      <rect x="12" y="32" width="9" height="14" rx="2" fill="url(#blue)"/>
+      <rect x="26" y="22" width="9" height="24" rx="2" fill="url(#blue)"/>
+      <rect x="40" y="11" width="9" height="35" rx="2" fill="url(#blue)"/>
+    </g>
+    <g transform="translate(202 4) skewY(5)">
+      <rect width="53" height="49" rx="8" fill="url(#glass)" stroke="#fff" stroke-opacity=".85"/>
+      <path d="M13 8h20l8 8v24H13Z" fill="white"/>
+      <path d="M33 8v9h8" fill="#a3b1fa"/>
+      <path d="M18 16h9m-9 7h17m-17 7h13" stroke="#9494fa" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(316 35) skewY(13)">
+      <rect width="55" height="50" rx="9" fill="url(#glass)" stroke="#fff" stroke-opacity=".8"/>
+      <path d="M11 15q0-5 5-5h23q5 0 5 5v14q0 5-5 5h-3v7l-9-7H16q-5 0-5-5Z" fill="url(#blue)"/>
+      <use href="#dot" x="20" y="22"/><use href="#dot" x="28" y="22"/><use href="#dot" x="36" y="22"/>
+    </g>
+  </g>
+  <path d="M39 139q109 39 278 2" stroke="white" stroke-opacity=".65" stroke-width="1.4"/>
+  <circle cx="26" cy="118" r="6" fill="url(#ball)"/><circle cx="403" cy="87" r="6" fill="url(#ball)"/>
+  <circle cx="287" cy="39" r="4" fill="#fff"/><circle cx="161" cy="51" r="3" fill="#928dec"/>
+  <circle cx="114" cy="161" r="3" fill="#fff"/><circle cx="363" cy="122" r="3" fill="#8294fa"/>
+</svg>

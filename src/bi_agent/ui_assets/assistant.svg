@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 158" fill="none">
+  <defs>
+    <radialGradient id="shell" cx=".34" cy=".2" r=".83">
+      <stop stop-color="#fff"/><stop offset=".54" stop-color="#f1f6ff"/><stop offset=".83" stop-color="#d5ddff"/><stop offset="1" stop-color="#96a9fc"/>
+    </radialGradient>
+    <linearGradient id="visor" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#526fdd"/><stop offset=".5" stop-color="#132c89"/><stop offset="1" stop-color="#161e66"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".7" y2="1">
+      <stop stop-color="#68d4ff"/><stop offset=".5" stop-color="#4384ff"/><stop offset="1" stop-color="#3844d6"/>
+    </linearGradient>
+    <filter id="drop" x="-.5" y="-.5" width="2" height="2">
+      <feDropShadow dx="3" dy="8" stdDeviation="5" flood-color="#5961e1" flood-opacity=".25"/>
+    </filter>
+    <filter id="glow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="3"/></filter>
+    <path id="spark" d="M0-11Q1 0 9 0Q1 1 0 11Q-1 1-9 0Q-1-1 0-11"/>
+  </defs>
+  <circle cx="111" cy="83" r="70" fill="#c8cbff" opacity=".35"/>
+  <ellipse cx="109" cy="147" rx="30" ry="4" fill="#8c9cfc" opacity=".24" filter="url(#glow)"/>
+  <use href="#spark" x="42" y="37" fill="#7c79ff"/>
+  <use href="#spark" transform="translate(174 57) scale(.66)" fill="#8aa2fe"/>
+  <use href="#spark" transform="translate(183 49) scale(.32)" fill="#6f7eff"/>
+  <g transform="rotate(11 110 84)" filter="url(#drop)">
+    <ellipse cx="108" cy="108" rx="28" ry="30" fill="url(#shell)"/>
+    <rect x="98" y="105" width="20" height="9" rx="4.5" fill="url(#blue)"/>
+    <ellipse cx="72" cy="108" rx="10" ry="17" transform="rotate(34 72 108)" fill="url(#shell)"/>
+    <ellipse cx="149" cy="99" rx="10" ry="17" transform="rotate(48 149 99)" fill="url(#shell)"/>
+    <path d="M153 92q10-10 11 0t-11 12q-7-4 0-12" fill="url(#blue)"/>
+    <path d="M68 112q7 2 6 8-10 10-14-2 2-8 8-6" fill="url(#blue)"/>
+    <rect x="57" y="49" width="106" height="31" rx="14" fill="url(#blue)" stroke="white" stroke-width="3"/>
+    <rect x="64" y="23" width="92" height="73" rx="34" fill="url(#shell)" stroke="#fff" stroke-width="2"/>
+    <rect x="75" y="39" width="70" height="46" rx="22" fill="#94afff"/>
+    <rect x="77" y="41" width="66" height="42" rx="21" fill="url(#visor)"/>
+    <path d="M83 57q6-16 30-12" stroke="#fff" stroke-width="3" opacity=".37" stroke-linecap="round"/>
+    <path d="M96 59v7m27-7v7" stroke="#1bbcff" stroke-width="12" stroke-linecap="round" filter="url(#glow)"/>
+    <path d="M96 59v7m27-7v7" stroke="#4deaff" stroke-width="7" stroke-linecap="round"/>
+    <path d="M106 69q4 4 8 0" stroke="#77f6ff" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

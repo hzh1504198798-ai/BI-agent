@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "datasource": {
+      "command": "${python}",
+      "args": ["${root}/scripts/mcp_datasource.py"],
+      "read_only": true,
+      "description": "本地只读数据源：列目录、读 CSV 前几行、离线汇率折算"
+    }
+  }
+}

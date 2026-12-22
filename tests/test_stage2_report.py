@@ -1,22 +1,21 @@
-from bi_agent.data import load_olist_to_sqlite
 from bi_agent.models import FakeModel
-from bi_agent.report import build_chart_data
-from bi_agent.workflow import run_agent
+from bi_agent.tools.analytics import compare_contributions
 
 
-def test_report_totals_match_both_breakdowns(csv_dir, tmp_path):
-    db = tmp_path / "fixture.db"
-    load_olist_to_sqlite(csv_dir, db)
-    result = run_agent(
-        "2017-02销售额环比为什么下降",
-        model=FakeModel([{"intent": "compare", "metric": "sales", "start_month": "2017-02"}]),
-        db_path=db,
-    )
-    assert result.status == "ok", result.message
-    assert result.analysis["delta"] == "-90.00"
-    assert result.analysis["percent"] == "-45.00"
-    assert result.analysis["factors"] == {"order_count": "-100.00", "order_value": "10.00"}
-    assert sum(row["delta_cents"] for row in result.analysis["dimensions"]["state"]) == -9000
-    assert sum(row["delta_cents"] for row in result.analysis["dimensions"]["category"]) == -9000
-    assert build_chart_data(result)[0]["values"] == [200.0, 110.0]
-    assert "−" in result.message or "-45.00%" in result.message
+def test_report_totals_match_both_breakdowns(ask_shop, shop_tables):
+    result = ask_shop("2017-02销售额环比及原因")
+    assert result.status == "ok", result.answer
+    assert "-45.00%" in result.answer and "-100.00" in result.answer and "+10.00" in result.answer
+    assert list(result.analysis.chart_spec["data"][0]["y"]) == [200.0, 110.0]
+    for label, key, join in [
+        ("c.customer_state", "customers", "o.customer_id=c.customer_id"),
+        ("c.product_category_name", "products", "i.product_id=c.product_id"),
+    ]:
+        sql = (f"SELECT COALESCE(NULLIF({label}, ''), '未知') AS label, "
+               f"substr(o.order_purchase_timestamp,1,7) AS month, SUM(i.price) AS sales "
+               f"FROM {shop_tables['orders']} o JOIN {shop_tables['order_items']} i ON o.order_id=i.order_id "
+               f"JOIN {shop_tables[key]} c ON {join} WHERE o.order_status='delivered' GROUP BY 1,2")
+        grouped = ask_shop("按分组和月份统计金额", FakeModel([{"intent": "query"}, {"sql": sql}]))
+        assert grouped.status == "ok", grouped.answer
+        old, new = [{k: v for k, m, v in grouped.rows.rows if m == month} for month in ("2017-01", "2017-02")]
+        assert sum(row["delta"] for row in compare_contributions(old, new)) == -90

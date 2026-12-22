@@ -1,4 +1,4 @@
-"""Compare two runs with the same cases, data snapshot and model settings."""
+"""在同一批用例、同一份数据快照与同一模型设置下，比较两次运行的结果。"""
 
 import argparse
 import json
@@ -21,7 +21,7 @@ def _improvement(before, after):
 
 
 def compare_runs(baseline, candidate):
-    for name in ("snapshot_hashes", "split", "backend", "model", "model_settings"):
+    for name in ("snapshot_hashes", "protocol", "split", "backend", "model", "model_settings"):
         if baseline.get(name) != candidate.get(name):
             raise ValueError(f"Runs differ in {name}.")
     prior = baseline["cases"]

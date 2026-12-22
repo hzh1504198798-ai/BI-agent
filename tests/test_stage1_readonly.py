@@ -1,7 +1,7 @@
 import pytest
 
-from bi_agent.data import load_olist_to_sqlite
-from bi_agent.db import QueryRejected, execute_readonly_sql, validate_sql
+from bi_agent.ingestion.profiler import read_profiles
+from bi_agent.tools.sql_guard import SqlRejected, execute_readonly_sql, validate_sql
 
 
 @pytest.mark.parametrize("statement", [
@@ -13,16 +13,16 @@ from bi_agent.db import QueryRejected, execute_readonly_sql, validate_sql
     "SELECT COUNT(*) FROM bi_orders; SELECT COUNT(*) FROM bi_items",
 ])
 def test_reads_are_limited_to_one_approved_query(statement):
-    with pytest.raises(QueryRejected):
-        validate_sql(statement)
+    with pytest.raises(SqlRejected):
+        validate_sql(statement, {"bi_orders", "bi_items"})
 
 
-def test_execute_and_detect_truncation(csv_dir, tmp_path):
-    db = tmp_path / "fixture.db"
-    load_olist_to_sqlite(csv_dir, db)
+def test_execute_and_detect_truncation(shop):
+    db = shop[0].db_path
+    items = next(t.table_name for t in read_profiles(db) if "order_items" in t.source)
     snapshot = db.read_bytes()
     rows = execute_readonly_sql(
-        db, "SELECT sales_cents FROM bi_orders ORDER BY order_id", (), max_rows=2,
+        db, f'SELECT price FROM "{items}" ORDER BY order_id', (), max_rows=2,
     )
     assert rows.truncated
     assert len(rows.rows) == 2
