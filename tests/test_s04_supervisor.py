@@ -166,6 +166,22 @@ def test_heuristic_routing_covers_the_main_intents(question, intent):
     assert heuristic_plan(question).intent == intent
 
 
+def test_document_fallback_stays_on_the_asked_topic(hr_workspace):
+    """模型不可用时只摘录相关制度条目，不能把整份制度倾倒出来。"""
+    config, build = hr_workspace
+    response = run_assistant(
+        "材料报销的具体要求是什么？",
+        workspace=build.workspace,
+        model=None,
+        workspace_dir=config.workspace_dir,
+    )
+    assert response.status == "ok"
+    assert response.intent == "documents"
+    assert "发票" in response.answer
+    assert "招聘与入职" not in response.answer
+    assert "薪酬管理" not in response.answer
+
+
 def test_documents_answer_works_without_any_model(hr_workspace):
     config, build = hr_workspace
     response = run_assistant(

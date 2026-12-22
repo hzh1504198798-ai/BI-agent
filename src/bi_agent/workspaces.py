@@ -20,7 +20,7 @@ from bi_agent.ingestion.sources import SourceError, normalise_sources
 from bi_agent.ingestion.table_loader import IngestResult, ingest_tabular_files
 from bi_agent.paths import is_valid_workspace_id, workspace_db, workspace_root
 from bi_agent.rag.embedding import EmbedderStatus, prepare_embedder
-from bi_agent.rag.vector_store import RagUnavailable, release_clients
+from bi_agent.rag.vector_store import RagUnavailable
 from bi_agent.rag.vector_store import index_workspace as build_index
 from bi_agent.state import DocPassage, TableProfile
 
@@ -348,7 +348,7 @@ def rebuild_index(config, workspace_id: str) -> dict:
 
 
 def _remove_tree(path: Path, attempts: int = 4) -> None:
-    """Windows 会短暂占用索引文件，因此释放客户端后重试删除。
+    """重试删除，等待操作系统释放临时文件句柄。
 
     参数：
         path: 待删除目录。
@@ -363,14 +363,21 @@ def _remove_tree(path: Path, attempts: int = 4) -> None:
         except OSError:
             if attempt == attempts - 1:
                 raise
-            release_clients()
             time.sleep(0.15 * (attempt + 1))
 
 
 def delete_workspace(workspace_dir: Path, workspace_id: str) -> bool:
+    workspace_dir = Path(workspace_dir).resolve()
     root = workspace_root(workspace_dir, workspace_id)
     if not root.is_dir():
         return False
-    release_clients()
+    if root.resolve() != root:
+        raise OSError("工作区目录指向其他位置，无法删除。")
+    # 先清理可能被占用的派生索引。索引删除失败时，保留工作区数据库。
+    index = root / "chroma"
+    if index.is_dir():
+        if index.resolve() != index:
+            raise OSError("向量索引目录指向其他位置，无法删除。")
+        _remove_tree(index)
     _remove_tree(root)
     return True

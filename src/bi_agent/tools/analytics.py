@@ -30,7 +30,11 @@ DATE_LIKE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
 NUMBER = re.compile(r"-?\d[\d,]*\.?\d*")
 MAX_CHART_POINTS = 24
 MAX_TABLE_ROWS = 200
-MEASURE_HINTS = ("amount", "total", "sum", "sales", "revenue", "cost", "budget", "salary", "金额", "合计", "销售", "成本", "预算")
+MEASURE_HINTS = (
+    "amount", "total", "sum", "sales", "revenue", "cost", "budget", "salary",
+    "employee_count", "headcount", "金额", "合计", "销售", "成本", "预算",
+)
+GROUP_LIST_REQUEST = re.compile(r"每[个类种家位]|分别|逐[个类项]|(?:^|[\s，、。！？])各")
 
 
 @dataclass(frozen=True)
@@ -217,7 +221,7 @@ def build_trend(frame: pd.DataFrame, time_col: str, value_col: str) -> list[dict
 # ------------------------------------------------------------ 数字校验
 
 
-def verify_numbers(summary: str, allowed_values) -> dict:
+def verify_numbers(summary: str, allowed_values, *, labels=()) -> dict:
     """结论里出现的每个数字，都必须能追溯到某个算出来的值。
 
     这是防止模型编数字的最后一道检查：文本里出现、但结果集里
@@ -226,6 +230,7 @@ def verify_numbers(summary: str, allowed_values) -> dict:
     参数：
         summary: 结论文本。
         allowed_values: 允许出现的数值集合。
+        labels: 由结果集取得、在结论中用「」标记的分组标签。
     返回：
         含 checked/unmatched/ok 的校验结果。
     """
@@ -237,7 +242,10 @@ def verify_numbers(summary: str, allowed_values) -> dict:
             allowed.append(float(value))
         except (TypeError, ValueError):
             continue
-    stripped = DATE_LIKE.sub(" ", summary)
+    stripped = summary
+    for label in labels:
+        stripped = stripped.replace(f"「{label}」", " ")
+    stripped = DATE_LIKE.sub(" ", stripped)
     tokens = set(NUMBER.findall(stripped))
 
     def matches(token: str) -> bool:
@@ -258,6 +266,7 @@ MEASURE_LABELS = {
     "sales": "销售额", "sales_amount": "销售额", "revenue": "销售额", "gmv": "销售额",
     "amount": "金额", "total_amount": "金额", "total_sales": "销售额", "price": "价格",
     "orders": "订单数", "order_count": "订单数", "count": "数量", "n": "数量",
+    "employee_count": "员工人数", "headcount": "员工人数",
     "quantity": "件数", "qty": "件数", "aov": "客单价", "avg_amount": "平均金额",
     "cost": "成本", "margin": "毛利", "profit": "利润", "budget": "预算",
     "payment": "支付金额", "payments": "支付金额", "total": "合计",
@@ -291,6 +300,7 @@ DIMENSION_LABELS = {
     "category": "品类", "product_category_name": "品类", "product_category": "品类",
     "state": "州", "customer_state": "州", "region": "地区", "province": "省份",
     "city": "城市", "channel": "渠道", "department_name": "部门", "department": "部门",
+    "department_id": "部门", "department_code": "部门",
     "month": "月份", "status": "状态", "payment_type": "支付方式", "seller_id": "卖家",
 }
 
@@ -386,7 +396,7 @@ def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
 
     参数：
         frame: 查询结果。
-        question: 用户原话，用来决定「同比 / 环比」等措辞。
+        question: 用户原话，用来识别逐组查数请求和选择时间对比措辞。
     返回：
         AnalysisBundle。
     """
@@ -416,7 +426,7 @@ def analyse(frame: pd.DataFrame, question: str = "") -> AnalysisBundle:
 
     dimension = dimension_column(frame, value_col)
     if dimension is not None and 2 <= len(frame) <= 60:
-        return _contribution_bundle(frame, dimension, value_col)
+        return _contribution_bundle(frame, dimension, value_col, question)
 
     return _table_bundle(frame, value_col, question)
 
@@ -602,7 +612,14 @@ def _attribution_bundle(
     )
 
 
-def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) -> AnalysisBundle:
+def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str, question: str) -> AnalysisBundle:
+    stem, _, suffix = dimension.rpartition("_")
+    name_col = f"{stem}_name"
+    if suffix in {"id", "code"} and name_col in frame.columns:
+        pairs = frame[[dimension, name_col]].drop_duplicates()
+        if pairs.notna().all().all() and pairs[dimension].is_unique and pairs[name_col].is_unique:
+            dimension = name_col
+
     totals = (
         frame.groupby(dimension, dropna=False)[value_col]
         .sum()
@@ -618,30 +635,38 @@ def _contribution_bundle(frame: pd.DataFrame, dimension: str, value_col: str) ->
     top_label = str(shown.index[0])
     top_value = float(shown.iloc[0])
     share = (top_value / total) if total else None
-    lines = [f"共 {len(totals):,} 组，合计 {fmt(total)}。", f"最高为 {top_label}（{fmt(top_value)}）。"]
-    if share is not None:
-        lines.append(f"占比 {share * 100:.2f}%。")
-    if len(totals) > 1:
-        second = float(shown.iloc[1])
-        lines.append(f"次高为 {shown.index[1]}（{fmt(second)}），两者相差 {fmt(top_value - second)}。")
-
-    summary = " ".join(lines)
-    allowed = [total, top_value, share * 100 if share is not None else None, len(totals), len(shown)]
-    allowed += [float(value) for value in shown.values]
-    if len(totals) > 1:
-        allowed.append(top_value - float(shown.iloc[1]))
+    group = dimension_label(dimension)
+    measure = measure_label(value_col)
+    labels = tuple(str(label) for label in shown.index)
+    allowed = [total, len(totals), len(shown), *shown.values]
+    if GROUP_LIST_REQUEST.search(question):
+        unit = " 人" if measure == "员工人数" else ""
+        breakdown = "、".join(f"「{label}」 {value}{unit}" for label, value, _ in rows)
+        summary = f"各{group}{measure}分别为{breakdown}。"
+        if len(totals) > len(shown):
+            summary += f"共 {len(totals):,} 组，此处列出 {len(shown):,} 组，完整结果见明细数据。"
+    else:
+        lines = [f"共 {len(totals):,} 组，合计 {fmt(total)}。", f"最高为「{top_label}」（{fmt(top_value)}）。"]
+        if share is not None:
+            lines.append(f"占比 {share * 100:.2f}%。")
+            allowed.append(share * 100)
+        if len(totals) > 1:
+            second = float(shown.iloc[1])
+            lines.append(f"次高为「{labels[1]}」（{fmt(second)}），两者相差 {fmt(top_value - second)}。")
+            allowed.append(top_value - second)
+        summary = " ".join(lines)
     return AnalysisBundle(
         "contribution",
         summary,
-        columns=(dimension_label(dimension), "合计", "占比"),
+        columns=(group, "合计", "占比"),
         rows=rows,
         metrics={"合计": fmt(total), "组数": f"{len(totals):,}", "最高": f"{top_label} · {fmt(top_value)}"},
-        verification=verify_numbers(summary, [value for value in allowed if value is not None]),
+        verification=verify_numbers(summary, allowed, labels=labels),
         chart_kind="bar",
-        chart_labels=tuple(str(label) for label in shown.index),
+        chart_labels=labels,
         chart_values=tuple(float(value) for value in shown.values),
-        chart_title=f"各{dimension_label(dimension)}{measure_label(value_col)}对比",
-        measure=measure_label(value_col),
+        chart_title=f"各{group}{measure}对比",
+        measure=measure,
     )
 
 

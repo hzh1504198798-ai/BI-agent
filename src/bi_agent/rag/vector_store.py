@@ -76,78 +76,67 @@ def index_workspace(
     返回：
         各集合的切片数量。
     """
-    client = _client(chroma_dir(workspace_dir, workspace_id))
-    schema_collection = _rebuild(client, SCHEMA_COLLECTION)
-    doc_collection = _rebuild(client, DOC_COLLECTION)
+    with _client(chroma_dir(workspace_dir, workspace_id)) as client:
+        schema_collection = _rebuild(client, SCHEMA_COLLECTION)
+        doc_collection = _rebuild(client, DOC_COLLECTION)
 
-    schema_ids: list[str] = []
-    schema_docs: list[str] = []
-    schema_meta: list[dict] = []
-    for profile in profiles:
-        schema_ids.append(profile.table_name)
-        schema_docs.append(schema_text(profile))
-        schema_meta.append(
-            {
-                "table_name": profile.table_name,
-                "source": profile.source,
-                "row_count": int(profile.row_count),
-            }
-        )
-    schema_vectors = embedder.embed(schema_docs) if schema_docs else []
-    if len(schema_vectors) != len(schema_docs):
-        raise RagUnavailable("向量数量与表结构数量不一致。")
-    _add(schema_collection, schema_ids, schema_docs, schema_vectors, schema_meta)
+        schema_ids: list[str] = []
+        schema_docs: list[str] = []
+        schema_meta: list[dict] = []
+        for profile in profiles:
+            schema_ids.append(profile.table_name)
+            schema_docs.append(schema_text(profile))
+            schema_meta.append(
+                {
+                    "table_name": profile.table_name,
+                    "source": profile.source,
+                    "row_count": int(profile.row_count),
+                }
+            )
+        schema_vectors = embedder.embed(schema_docs) if schema_docs else []
+        if len(schema_vectors) != len(schema_docs):
+            raise RagUnavailable("向量数量与表结构数量不一致。")
+        _add(schema_collection, schema_ids, schema_docs, schema_vectors, schema_meta)
 
-    doc_ids = [item.doc_id for item in passages]
-    doc_texts = [item.text for item in passages]
-    doc_meta = [{"doc_id": item.doc_id, "source": item.source, "location": item.location} for item in passages]
-    doc_vectors = embedder.embed(doc_texts) if doc_texts else []
-    if len(doc_vectors) != len(doc_texts):
-        raise RagUnavailable("向量数量与文档片段数量不一致。")
-    _add(doc_collection, doc_ids, doc_texts, doc_vectors, doc_meta)
+        doc_ids = [item.doc_id for item in passages]
+        doc_texts = [item.text for item in passages]
+        doc_meta = [{"doc_id": item.doc_id, "source": item.source, "location": item.location} for item in passages]
+        doc_vectors = embedder.embed(doc_texts) if doc_texts else []
+        if len(doc_vectors) != len(doc_texts):
+            raise RagUnavailable("向量数量与文档片段数量不一致。")
+        _add(doc_collection, doc_ids, doc_texts, doc_vectors, doc_meta)
 
-    return {
-        "backend": embedder.name,
-        "dimensions": embedder.dimensions,
-        "schema_chunks": len(schema_ids),
-        "doc_chunks": len(doc_ids),
-    }
+        return {
+            "backend": embedder.name,
+            "dimensions": embedder.dimensions,
+            "schema_chunks": len(schema_ids),
+            "doc_chunks": len(doc_ids),
+        }
 
 
 def index_counts(workspace_dir: Path, workspace_id: str) -> dict:
-    client = _client(chroma_dir(workspace_dir, workspace_id))
-    counts = {}
-    for name in (SCHEMA_COLLECTION, DOC_COLLECTION):
-        try:
-            counts[name] = client.get_collection(name).count()
-        except Exception:
-            counts[name] = 0
-    return counts
+    with _client(chroma_dir(workspace_dir, workspace_id)) as client:
+        counts = {}
+        for name in (SCHEMA_COLLECTION, DOC_COLLECTION):
+            try:
+                counts[name] = client.get_collection(name).count()
+            except Exception:
+                counts[name] = 0
+        return counts
 
 
 def release_clients() -> None:
-    """释放缓存的 Chroma 客户端，否则 Windows 上文件删不掉。
-
-    返回：
-        None。
-    """
-    try:
-        from chromadb.api.shared_system_client import SharedSystemClient
-
-        SharedSystemClient.clear_system_cache()
-    except Exception:
-        pass
+    """回收旧引用。索引和查询会在各自的上下文结束时关闭客户端。"""
     gc.collect()
 
 
 def drop_index(workspace_dir: Path, workspace_id: str) -> None:
-    client = _client(chroma_dir(workspace_dir, workspace_id))
-    for name in (SCHEMA_COLLECTION, DOC_COLLECTION):
-        try:
-            client.delete_collection(name)
-        except Exception:
-            pass
-    release_clients()
+    with _client(chroma_dir(workspace_dir, workspace_id)) as client:
+        for name in (SCHEMA_COLLECTION, DOC_COLLECTION):
+            try:
+                client.delete_collection(name)
+            except Exception:
+                pass
 
 
 def query(
@@ -169,34 +158,34 @@ def query(
     返回：
         检索结果字典。
     """
-    client = _client(chroma_dir(workspace_dir, workspace_id))
-    vector = normalise(embedder.embed([text])[0])
-    output = {"schema": [], "doc": []}
-    for name, key, top_k in ((SCHEMA_COLLECTION, "schema", top_k_schema), (DOC_COLLECTION, "doc", top_k_doc)):
-        try:
-            collection = client.get_collection(name)
-        except Exception as exc:
-            raise RagUnavailable(f"集合 {name} 不存在，请先建立索引。") from exc
-        total = collection.count()
-        if not total:
-            continue
-        result = collection.query(
-            query_embeddings=[vector],
-            n_results=min(top_k, total),
-            include=["metadatas", "documents", "distances"],
-        )
-        ids = (result.get("ids") or [[]])[0]
-        distances = (result.get("distances") or [[]])[0]
-        metadatas = (result.get("metadatas") or [[]])[0]
-        documents = (result.get("documents") or [[]])[0]
-        for index, item_id in enumerate(ids):
-            distance = float(distances[index]) if index < len(distances) else 0.0
-            output[key].append(
-                {
-                    "id": item_id,
-                    "score": max(0.0, 1.0 - distance / 2.0),
-                    "metadata": metadatas[index] if index < len(metadatas) else {},
-                    "document": documents[index] if index < len(documents) else "",
-                }
+    with _client(chroma_dir(workspace_dir, workspace_id)) as client:
+        vector = normalise(embedder.embed([text])[0])
+        output = {"schema": [], "doc": []}
+        for name, key, top_k in ((SCHEMA_COLLECTION, "schema", top_k_schema), (DOC_COLLECTION, "doc", top_k_doc)):
+            try:
+                collection = client.get_collection(name)
+            except Exception as exc:
+                raise RagUnavailable(f"集合 {name} 不存在，请先建立索引。") from exc
+            total = collection.count()
+            if not total:
+                continue
+            result = collection.query(
+                query_embeddings=[vector],
+                n_results=min(top_k, total),
+                include=["metadatas", "documents", "distances"],
             )
-    return output
+            ids = (result.get("ids") or [[]])[0]
+            distances = (result.get("distances") or [[]])[0]
+            metadatas = (result.get("metadatas") or [[]])[0]
+            documents = (result.get("documents") or [[]])[0]
+            for index, item_id in enumerate(ids):
+                distance = float(distances[index]) if index < len(distances) else 0.0
+                output[key].append(
+                    {
+                        "id": item_id,
+                        "score": max(0.0, 1.0 - distance / 2.0),
+                        "metadata": metadatas[index] if index < len(metadatas) else {},
+                        "document": documents[index] if index < len(documents) else "",
+                    }
+                )
+        return output

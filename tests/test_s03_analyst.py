@@ -201,6 +201,11 @@ def test_verify_numbers_ignores_dates_and_accepts_real_values():
     assert result["ok"] is True
 
 
+def test_verify_numbers_ignores_group_codes_but_checks_counts():
+    result = verify_numbers("「D01」 10 人、「D02」 8 人，合计 999 人。", [10, 8, 18], labels=("D01", "D02"))
+    assert result["unmatched"] == ["999"]
+
+
 # ------------------------------------------------------------ 图表生成
 
 
@@ -284,6 +289,24 @@ def test_analyst_produces_a_chart_for_deterministic_questions():
     assert result.status == "ok"
     assert result.route == "deterministic"
     assert result.analysis.kind == "contribution"
+    assert result.analysis.chart_spec is not None
+    assert result.analysis.verification["ok"] is True
+
+
+def test_analyst_answers_headcount_for_each_department():
+    rows = (
+        ("D01", "研发部", 10), ("D02", "销售部", 8), ("D03", "市场部", 6),
+        ("D04", "人力资源部", 5), ("D05", "财务部", 5), ("D06", "客服部", 6),
+    )
+    query = QueryResult(columns=("department_id", "department_name", "employee_count"), rows=rows, row_count=len(rows))
+    result = run_analyst("每个部门有多少员工", result=query)
+
+    assert result.status == "ok"
+    assert result.analysis.summary.startswith("各部门员工人数分别为")
+    for code, name, count in rows:
+        assert f"「{name}」 {count} 人" in result.analysis.summary
+        assert code not in result.analysis.summary
+    assert result.analysis.metrics["合计"] == "40"
     assert result.analysis.chart_spec is not None
     assert result.analysis.verification["ok"] is True
 

@@ -117,7 +117,11 @@ def _navigation(config: Config, spaces: list[WorkspaceSummary]) -> WorkspaceSumm
     if requested in labels:
         state.universal_active = requested
     if state.get("universal_active") not in labels:
-        state.pop("universal_active", None)
+        if labels:
+            # 显式同步新值，避免前端保留已经移除的工作区名称。
+            state.universal_active = next(iter(labels))
+        else:
+            state.pop("universal_active", None)
         if state.get("bi_page") not in (None, "tools", "upload", "manage"):
             _switch_workspace()
     page = state.setdefault("bi_page", "home")
@@ -182,10 +186,14 @@ def _render_workspace_actions(config: Config, workspace: WorkspaceSummary) -> No
             st.warning(f"将删除「{workspace.name}」的全部数据、口径和索引，无法撤销。")
             with st.container(horizontal=True):
                 if st.button("确认删除", key="confirm_workspace_delete"):
-                    delete_workspace(config.workspace_dir, workspace.workspace_id)
-                    _save_conversation(workspace.workspace_id, [])
-                    _switch_workspace()
-                    st.rerun()
+                    try:
+                        delete_workspace(config.workspace_dir, workspace.workspace_id)
+                    except OSError:
+                        st.error("未能完成删除。请关闭正在使用该工作区的页面或程序，再重试。")
+                    else:
+                        _save_conversation(workspace.workspace_id, [])
+                        _switch_workspace()
+                        st.rerun()
                 st.button("取消", on_click=_go, args=("manage",), key="cancel_workspace_delete")
     with st.container(border=True, key="profiles_card"):
         ui.title("数据表与字段", "stack")

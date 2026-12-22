@@ -5,6 +5,7 @@
 """
 
 import json
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from bi_agent.agents.sql_agent import SqlAgentResult, run_sql_agent
 from bi_agent.memory import MetricMemory, detect_terms, extract_measure, load, save
 from bi_agent.ingestion.profiler import read_profiles
 from bi_agent.rag.embedding import EmbedderStatus, EmbeddingProvider
-from bi_agent.rag.retriever import retrieve_rag_context
+from bi_agent.rag.retriever import retrieve_rag_context, terms_of
 from bi_agent.skills import ECOMMERCE_SKILL, run_health_skill, run_metric_skill
 from bi_agent.skills.ecommerce import EcommerceQuery, order_source, plan_ecommerce
 from bi_agent.metrics import resolve_metric
@@ -258,40 +259,87 @@ def parse_plan(payload: dict) -> SupervisorPlan:
 # ------------------------------------------------------- 第二步：文档问答
 
 
-def _passage_fallback(rag: RagContext) -> tuple[str, tuple[str, ...]]:
+def _passage_fallback(rag: RagContext, question: str = "") -> tuple[str, tuple[str, ...]]:
+    """离线或模型不可用时，从资料里挑出与问题最相关的句子，而不是整段倾倒。
+
+    参数：
+        rag: 检索结果。
+        question: 用户原话，用来挑选相关行。
+    返回：
+        (节选文本, 引用的文档编号)。
+    """
     if not rag.docs:
         return "当前知识库中没有找到与这个问题相关的资料。", ()
-    lines = ["根据已导入的资料："]
-    for hit in rag.docs[:2]:
-        lines.append(f"[{hit.doc_id}] {hit.text.strip()}")
-    return "\n".join(lines), tuple(hit.doc_id for hit in rag.docs[:2])
+    terms = terms_of(question)
+    best: tuple[float, str, list[tuple[float, int, str]]] | None = None
+    for hit in rag.docs[:3]:
+        matched: list[tuple[float, int, str]] = []
+        heading_terms: set[str] = set()
+        for line_index, raw in enumerate(hit.text.splitlines()):
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                heading_terms = terms_of(line)
+                continue
+            line_terms = terms_of(line)
+            overlap = terms & line_terms
+            heading_overlap = terms & heading_terms
+            if not overlap and not heading_overlap:
+                continue
+            weight = sum(1.0 + (0.5 if len(term) > 2 else 0.0) for term in overlap)
+            # 小节标题命中问句时，该小节下的条目更可能是答案。
+            weight += 0.5 * sum(1.0 + (0.5 if len(term) > 2 else 0.0) for term in heading_overlap)
+            score = weight / math.sqrt(max(1, len(line_terms)))
+            matched.append((score, line_index, line))
+        if not matched:
+            continue
+        total = sum(score for score, _index, _line in matched)
+        if best is None or total > best[0]:
+            best = (total, hit.doc_id, matched)
+    if best is None:
+        hit = rag.docs[0]
+        first = next((line.strip() for line in hit.text.splitlines() if line.strip()), "")
+        return f"根据已导入的资料（节选）：\n[{hit.doc_id}] {first[:200]}", (hit.doc_id,)
+
+    _total, doc_id, matched = best
+    picked = sorted(matched, key=lambda item: -item[0])[:4]
+    picked.sort(key=lambda item: item[1])
+    lines = ["根据已导入的资料（节选）："]
+    for _score, _line_index, line in picked:
+        lines.append(f"[{doc_id}] {line}")
+    return "\n".join(lines), (doc_id,)
 
 
 def answer_from_documents(model: Model | None, question: str, rag: RagContext) -> tuple[str, tuple[str, ...]]:
     if model is None or not rag.docs:
-        return _passage_fallback(rag)
+        return _passage_fallback(rag, question)
     excerpts = [
         {"id": hit.doc_id, "source": hit.source, "location": hit.location, "text": hit.text}
         for hit in rag.docs
     ]
     prompt = (
         "Answer the question in Chinese using ONLY the excerpts. Never add facts that are not there.\n"
+        "Answer ONLY what the question asks. The excerpts may contain several unrelated sections: "
+        "use only the sentences that answer it, ignore the rest, and never reproduce or summarise the whole excerpt.\n"
+        "Paraphrase if needed; do not require the exact question wording to appear in the excerpt.\n"
+        "Keep it short: one concise paragraph or a few bullets (normally at most 3–4 sentences).\n"
         "Cite the excerpt ids you used.\n"
         'Return exactly one JSON object: {"answer": "<Chinese answer>", "citations": ["D1"]}.\n'
-        "If the excerpts do not contain the answer, return an empty answer and no citations.\n"
+        "If no excerpt contains anything relevant to the question, return an empty answer and no citations.\n"
         f"Question as JSON string: {json.dumps(question, ensure_ascii=False)}\n"
         f"Excerpts as JSON: {json.dumps(excerpts, ensure_ascii=False)}"
     )
     try:
         response = model.complete(prompt)
     except Exception:
-        return _passage_fallback(rag)
+        return _passage_fallback(rag, question)
     payload = response.payload if isinstance(response.payload, dict) else {}
     answer = str(payload.get("answer") or "").strip()
     known = {hit.doc_id for hit in rag.docs}
     citations = tuple(dict.fromkeys(str(item) for item in payload.get("citations") or [] if str(item) in known))
     if not answer or not citations:
-        return _passage_fallback(rag)
+        return _passage_fallback(rag, question)
     return answer, citations
 
 

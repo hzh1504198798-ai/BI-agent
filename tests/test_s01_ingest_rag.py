@@ -167,6 +167,16 @@ def test_split_passages_keeps_line_locations():
     assert load_documents([("doc.md", text.encode())])[0].source == "doc.md"
 
 
+def test_markdown_headings_start_new_passages():
+    text = "# 制度\n## 一、总则\n员工应遵守制度。\n## 二、报销\n报销凭证需提供发票。\n## 三、考勤\n每天九点上班。\n"
+    chunks = list(split_passages(text))
+    assert len(chunks) == 3
+    assert chunks[0][0] == "第 1–3 行"
+    assert chunks[1][0] == "第 4–5 行"
+    assert "报销" in chunks[1][1] and "总则" not in chunks[1][1]
+    assert "考勤" in chunks[2][1] and "报销" not in chunks[2][1]
+
+
 def test_local_embedder_is_deterministic_and_normalised():
     embedder = LocalHashingEmbedder(256)
     first = embedder.embed(["成本 汇总 部门"])[0]

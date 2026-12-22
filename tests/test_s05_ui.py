@@ -120,6 +120,37 @@ def test_workspace_can_be_deleted(monkeypatch, tmp_path):
     assert any("还没有工作区" in item.value for item in app.info)
 
 
+def test_delete_active_workspace_selects_remaining_workspace(monkeypatch, tmp_path):
+    _prepare(monkeypatch, tmp_path)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=40).run()
+    workspace_dir = tmp_path / "workspaces"
+
+    def create(name, filename):
+        app.text_input(key="universal_new_name").set_value(name)
+        app.file_uploader(key="universal_files").set_value([(filename, ORDERS, "text/csv")]).run()
+        app.button(key="build_universal").click().run()
+        assert not app.exception
+        return app.selectbox(key="universal_active").value
+
+    kept = create("保留工作区", "keep.csv")
+    app.button(key="mode_upload").click().run()
+    removed = create("待删除工作区", "remove.csv")
+    assert (workspace_dir / removed / "chroma").is_dir()
+
+    app.button(key="nav_manage").click().run()
+    app.button(key="delete_workspace").click().run()
+    app.button(key="confirm_workspace_delete").click().run()
+
+    assert not app.exception and not app.error
+    assert not (workspace_dir / removed).exists()
+    assert (workspace_dir / kept / "workspace.db").is_file()
+    picker = app.selectbox(key="universal_active")
+    assert picker.value == kept
+    assert picker.options == ["保留工作区"]
+    app.button(key="nav_manage").click().run()
+    assert app.text_input(key=f"rename_{kept}").value == "保留工作区"
+
+
 def test_one_uploader_accepts_several_files_at_once(monkeypatch, tmp_path):
     """一次选中多个文件，应当为每个文件建一张表。"""
     _prepare(monkeypatch, tmp_path)

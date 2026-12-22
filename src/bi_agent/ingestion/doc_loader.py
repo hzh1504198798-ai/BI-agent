@@ -21,6 +21,10 @@ MAX_CHARS = 850  # 约等于一段适合放进提示词的长度
 def split_passages(text: str, *, max_chars: int = MAX_CHARS) -> Iterator[tuple[str, str]]:
     """按来源行分组切段，产出 ``(位置, 段落)``，受长度上限约束。
 
+    Markdown 标题行（不在代码块里的 ``#`` 开头）会另起一段，
+    让「差旅与报销」这类小节能被单独检索和引用；
+    单个小节超过长度上限时，仍按字符数继续拆分。
+
     参数：
         text: 文档全文。
     返回：
@@ -29,22 +33,38 @@ def split_passages(text: str, *, max_chars: int = MAX_CHARS) -> Iterator[tuple[s
     buffer: list[str] = []
     length = 0
     start = end = 1
+    has_body = False
+    in_code = False
+
+    def location() -> str:
+        return f"第 {start} 行" if start == end else f"第 {start}–{end} 行"
+
+    def take() -> tuple[str, str]:
+        nonlocal buffer, length, has_body
+        chunk = (location(), "\n".join(buffer))
+        buffer, length, has_body = [], 0, False
+        return chunk
+
     for index, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
+        if line.startswith("```"):
+            in_code = not in_code
+        heading = not in_code and line.startswith("#")
+        if heading and has_body:
+            yield take()
         for offset in range(0, len(line), max_chars):
             part = line[offset:offset + max_chars]
             if buffer and length + len(part) > max_chars:
-                location = f"第 {start} 行" if start == end else f"第 {start}–{end} 行"
-                yield location, "\n".join(buffer)
-                buffer, length = [], 0
+                yield take()
             if not buffer:
                 start = index
             buffer.append(part)
             end = index
             length += len(part) + 1
+            if not heading:
+                has_body = True
     if buffer:
-        location = f"第 {start} 行" if start == end else f"第 {start}–{end} 行"
-        yield location, "\n".join(buffer)
+        yield take()
 
 
 def load_documents(sources, notices: list[str] | None = None) -> list[DocPassage]:
